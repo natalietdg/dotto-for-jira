@@ -1,29 +1,42 @@
 // A fake Forge runtime: app storage, a Jira site with a few issues, and who is calling.
-export const state = { plain: {}, secrets: {}, issues: new Set(['KAN-13', 'KAN-14']), me: { accountId: 'weijie', displayName: 'Wei Jie' }, canEdit: true, admin: true };
+export const state = { plain: {}, secrets: {}, issues: new Set(['KAN-13', 'KAN-14']), moved: {}, comments: [], me: { accountId: 'weijie', displayName: 'Wei Jie' }, canEdit: true, admin: true };
 export function reset() {
-  state.plain = {}; state.secrets = {}; state.issues = new Set(['KAN-13', 'KAN-14']);
+  state.plain = {}; state.secrets = {}; state.issues = new Set(['KAN-13', 'KAN-14']); state.moved = {}; state.comments = [];
   state.me = { accountId: 'weijie', displayName: 'Wei Jie' }; state.canEdit = true; state.admin = true;
 }
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 export const kvs = {
   get: async (k) => clone(state.plain[k]),
-  set: async (k, v) => { state.plain[k] = clone(v); },
+  set: async (k, v, options) => {
+    if (!/^[a-zA-Z0-9:._\s#-]+$/.test(k)) throw new Error(`invalid key ${k}`); // Forge's key rule: no "/"
+    if (options?.keyPolicy === 'FAIL_IF_EXISTS' && state.plain[k] !== undefined) { const e = new Error('key exists'); e.code = 'KEY_ALREADY_EXISTS'; throw e; }
+    state.plain[k] = clone(v);
+  },
+  query: () => {
+    let prefix = '';
+    const q = { where: (_f, cond) => { prefix = cond.prefix; return q; }, limit: () => q, cursor: () => q,
+      getMany: async () => ({ results: Object.keys(state.plain).filter((k) => k.startsWith(prefix)).sort().map((key) => ({ key, value: clone(state.plain[key]) })), nextCursor: undefined }) };
+    return q;
+  },
   delete: async (k) => { delete state.plain[k]; },
   getSecret: async (k) => clone(state.secrets[k]),
   setSecret: async (k, v) => { state.secrets[k] = clone(v); },
 };
+export const WhereConditions = { beginsWith: (prefix) => ({ prefix }) };
 const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const notFound = { ok: false, status: 404, json: async () => ({}) };
-function jira(path) {
-  const issue = path.match(/^\/rest\/api\/3\/issue\/([^?]+)/);
-  if (issue) return state.issues.has(issue[1]) ? ok({ key: issue[1] }) : notFound;
+function jira(path, init) {
+  const comment = path.match(/^\/rest\/api\/3\/issue\/([^/?]+)\/comment$/);
+  if (comment && init?.method === 'POST') { state.comments.push({ issueKey: comment[1], text: JSON.parse(init.body).body.content[0].content[0].text }); return ok({}); }
+  const issue = path.match(/^\/rest\/api\/3\/issue\/([^?/]+)/);
+  if (issue) { const key = state.moved[issue[1]] ?? issue[1]; return state.issues.has(key) ? ok({ key }) : notFound; }
   if (path.startsWith('/rest/api/3/mypermissions')) return ok({ permissions: { EDIT_ISSUES: { havePermission: state.canEdit }, ADMINISTER: { havePermission: state.admin } } });
   if (path === '/rest/api/3/myself') return ok(state.me);
   return notFound;
 }
 const route = (strings, ...values) => strings.reduce((out, s, i) => out + s + (i < values.length ? encodeURIComponent(values[i]) : ''), '');
 export const forgeApi = {
-  default: { asApp: () => ({ requestJira: async (p) => jira(p) }), asUser: () => ({ requestJira: async (p) => jira(p) }) },
+  default: { asApp: () => ({ requestJira: async (p, init) => jira(p, init) }), asUser: () => ({ requestJira: async (p, init) => jira(p, init) }) },
   route,
   webTrigger: { getUrl: async (key) => `https://example.hello.atlassian-dev.net/x1/${key}` },
 };

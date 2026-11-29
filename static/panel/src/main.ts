@@ -1,12 +1,15 @@
 // Dotto for Jira: the issue panel (each breaking change, acknowledged or not) and the admin settings page.
 // `?demo` runs on sample data with no Forge: `?demo=admin` for settings, `?demo=empty` for an issue CI hasn't reported on.
 import './panel.css';
+// @ts-ignore: plain JS shared with the Forge function
+import { evidenceCsv } from '../../../src/csv.js';
 
-type Ack = { by?: string; at?: string; reason: string; inRepo?: boolean };
+type Ack = { by?: string; byId?: string; at?: string; reason: string; inRepo?: boolean };
 type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; acknowledged: Ack | null };
-type Run = { repo: string; sha: string; pr: number | null; branch: string; at: string; status: 'pass' | 'warn' | 'fail'; breaks: Break[] };
+type Run = { runId: string; repo: string; sha: string; pr: number | null; branch: string; issueKeys: string[]; at: string; status: 'pass' | 'warn' | 'fail'; breaks: Break[] };
 type IssueView = { issueKey: string; mode: 'block' | 'warn'; runs: Run[]; canAcknowledge: boolean; error?: string };
-type Settings = { mode: 'block' | 'warn'; savedBy: string | null; savedAt: string | null; hasSecret: boolean; url: string; error?: string };
+type RepoSecret = { repo: string; createdBy: string; createdAt: string };
+type Settings = { mode: 'block' | 'warn'; savedBy: string | null; savedAt: string | null; repos: RepoSecret[]; url: string; error?: string };
 
 const params = new URLSearchParams(location.search);
 const demo = params.has('demo') ? params.get('demo') || 'issue' : null;
@@ -19,11 +22,11 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' 
 
 // ---- Demo data: one PR on KAN-13, two breaks, one acknowledged. Actions change it in place.
 const DEMO_ISSUE: IssueView = { issueKey: 'KAN-13', mode: 'block', canAcknowledge: true, runs: [{
-  repo: 'acme/payments', sha: 'b41a5b5', pr: 42, branch: 'KAN-13-nullable-price', at: '2026-11-29T06:05:00.000Z', status: 'fail', breaks: [
+  runId: 'r1', repo: 'acme/payments', sha: 'b41a5b5', pr: 42, branch: 'KAN-13-nullable-price', issueKeys: ['KAN-13'], at: '2026-11-29T06:05:00.000Z', status: 'fail', breaks: [
     { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], acknowledged: null },
-    { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', at: '2026-11-29T06:20:00.000Z', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
+    { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', byId: 'mei', at: '2026-11-29T06:20:00.000Z', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
   ] }] };
-const DEMO_SETTINGS: Settings = { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', hasSecret: true, url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
+const DEMO_SETTINGS: Settings = { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', repos: [{ repo: 'acme/payments', createdBy: 'Dana Ong', createdAt: '2026-11-28T09:05:00.000Z' }], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
 
 async function call<T>(name: string, payload?: unknown): Promise<T> {
   if (demo) return demoCall(name, payload) as T;
@@ -34,20 +37,26 @@ function demoCall(name: string, payload: any): unknown {
   if (name === 'issueGates') return demo === 'empty' ? { ...DEMO_ISSUE, runs: [] } : DEMO_ISSUE;
   if (name === 'acknowledge') {
     if (!String(payload?.reason ?? '').trim()) return { error: 'Say in one line why this break is fine to ship.' };
-    for (const r of DEMO_ISSUE.runs) for (const b of r.breaks) if (b.id === payload.breakId) b.acknowledged = { by: 'Wei Jie', at: new Date().toISOString(), reason: payload.reason.trim() };
+    for (const r of DEMO_ISSUE.runs) for (const b of r.breaks) if (r.runId === payload.runId && b.id === payload.breakId) b.acknowledged = { by: 'Wei Jie', byId: 'weijie', at: new Date().toISOString(), reason: payload.reason.trim() };
     for (const r of DEMO_ISSUE.runs) r.status = r.breaks.every((b) => b.acknowledged) ? 'pass' : 'fail';
     return DEMO_ISSUE;
   }
-  if (name === 'evidenceCsv') return { name: 'dotto-KAN-13.csv', csv: 'issue,repo,commit,pr,break,could affect,acknowledged by,acknowledged at,reason,reported at\r\nKAN-13,acme/payments,b41a5b5,42,OrderDto.price · number → number | null,CheckoutRequest; InvoiceLine; RefundRequest,,,,2026-11-29T06:05:00.000Z' };
+  if (name === 'evidenceCsv') return { name: 'dotto-KAN-13.csv', csv: evidenceCsv(DEMO_ISSUE.runs.flatMap((r) => r.breaks.map((b) => ({ ...b, issueKey: 'KAN-13', repo: r.repo, pr: r.pr, sha: r.sha, reportedAt: r.at, current: true })))) };
   if (name === 'settings') return DEMO_SETTINGS;
   if (name === 'saveMode') { DEMO_SETTINGS.mode = payload.mode; DEMO_SETTINGS.savedBy = 'Dana Ong'; DEMO_SETTINGS.savedAt = new Date().toISOString(); return { mode: payload.mode, savedBy: 'Dana Ong' }; }
-  if (name === 'newSecret') return { secret: '3f9c…demo-secret-shown-once…a71e', url: DEMO_SETTINGS.url };
+  if (name === 'newSecret') {
+    const repo = String(payload?.repo ?? '').trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { error: 'Give the repo as owner/name, like acme/payments.' };
+    DEMO_SETTINGS.repos = [...DEMO_SETTINGS.repos.filter((r) => r.repo !== repo), { repo, createdBy: 'Dana Ong', createdAt: new Date().toISOString() }];
+    return { repo, secret: '3f9c…demo-secret-shown-once…a71e', url: DEMO_SETTINGS.url };
+  }
   return { error: `Unknown call ${name}` };
 }
 
-function say(text: string): void {
+function say(text: string, link?: { href: string; label: string }): void {
   document.querySelector('.done-line')?.remove();
   const line = el('p', 'done-line', text);
+  if (link) { const a = el('a', undefined, link.label); a.href = link.href; a.target = '_blank'; a.rel = 'noopener'; line.append(' · ', a); }
   line.setAttribute('role', 'status');
   line.addEventListener('click', () => line.remove());
   document.body.append(line);
@@ -68,7 +77,7 @@ function summaryLine(v: IssueView): HTMLElement {
   return line;
 }
 
-function breakRow(b: Break, v: IssueView, rerender: (next: IssueView) => void): HTMLElement {
+function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) => void): HTMLElement {
   const row = el('section', `break ${b.acknowledged ? 'done' : 'open'}`);
   const head = el('div', 'break-head');
   head.append(el('span', 'type', b.field ? `${b.schema}.${b.field}` : b.schema));
@@ -91,10 +100,11 @@ function breakRow(b: Break, v: IssueView, rerender: (next: IssueView) => void): 
     form.append(input, go, note);
     form.addEventListener('submit', async (e) => {
       e.preventDefault(); go.disabled = true;
-      const next = await call<IssueView>('acknowledge', { breakId: b.id, reason: input.value });
+      const next = await call<IssueView>('acknowledge', { runId: run.runId, breakId: b.id, reason: input.value });
       go.disabled = false;
       if (next.error) { note.textContent = next.error; return; }
-      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema} · re-run the check in GitHub`);
+      const checks = run.pr ? { href: `https://github.com/${run.repo}/pull/${run.pr}/checks`, label: 'Re-run the check' } : undefined; // GitHub re-runs only from its own page
+      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema}`, checks);
       rerender(next);
     });
     row.append(form);
@@ -118,7 +128,8 @@ function issuePanel(v: IssueView): void {
     const meta = el('p', 'run-meta');
     meta.append(el('span', 'repo', r.repo), document.createTextNode(` · ${r.pr ? `PR #${r.pr} · ` : ''}`), el('code', undefined, r.sha.slice(0, 7)), document.createTextNode(` · checked ${when(r.at)}`));
     run.append(meta);
-    for (const b of [...r.breaks].sort((a, z) => Number(Boolean(a.acknowledged)) - Number(Boolean(z.acknowledged)))) run.append(breakRow(b, v, rerender));
+    if (r.issueKeys.length > 1) meta.append(document.createTextNode(` · also on ${r.issueKeys.filter((k) => k !== v.issueKey).join(', ')}`));
+    for (const b of [...r.breaks].sort((a, z) => Number(Boolean(a.acknowledged)) - Number(Boolean(z.acknowledged)))) run.append(breakRow(b, r, v, rerender));
     app.append(run);
   }
   const foot = el('p', 'foot');
@@ -155,27 +166,41 @@ function settingsPage(s: Settings): void {
   });
   app.append(mode, save, saved);
 
-  app.append(el('h2', undefined, 'Connect GitHub'));
+  app.append(el('h2', undefined, 'Connect a GitHub repo'));
   const steps = el('ol', 'steps');
   const urlRow = el('li'); urlRow.append(document.createTextNode('Add a repository secret DOTTO_URL: '), el('code', 'wrap', s.url));
   const secretRow = el('li');
-  const secretOut = el('div', 'secret');
-  const make = el('button', undefined, s.hasSecret ? 'Replace the CI secret' : 'Create a CI secret');
-  const confirmLine = el('p', 'note');
-  make.addEventListener('click', async () => {
-    if (s.hasSecret && !make.dataset.sure) { make.dataset.sure = '1'; make.textContent = 'Replace it: the old secret stops working now'; confirmLine.textContent = 'Press again to replace it.'; return; }
-    const res = await call<{ secret?: string; error?: string }>('newSecret');
-    if (res.error) { confirmLine.textContent = res.error; return; }
-    secretOut.replaceChildren(el('code', 'wrap', res.secret!), el('p', 'note', 'Shown once. Copy it into a repository secret DOTTO_SECRET now.'));
-    s.hasSecret = true; delete make.dataset.sure; make.textContent = 'Replace the CI secret'; confirmLine.textContent = '';
-    say('CI secret created · copy it now');
+  secretRow.append(document.createTextNode('Make this repo\'s secret and add it as DOTTO_SECRET. Each repo gets its own, so a repo can only report as itself.'));
+  const form = el('form', 'repo-form');
+  const repoInput = el('input'); repoInput.type = 'text'; repoInput.placeholder = 'owner/repo, like acme/payments'; repoInput.setAttribute('aria-label', 'Repository');
+  const make = el('button', undefined, 'Make secret'); make.type = 'submit';
+  const out = el('div', 'secret');
+  form.append(repoInput, make);
+  const list = el('ul', 'repos');
+  const drawRepos = (): void => { list.replaceChildren(...s.repos.map((r) => el('li', undefined, `${r.repo} · secret made by ${r.createdBy} · ${when(r.createdAt)}`))); };
+  drawRepos();
+  let pending = '';
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const repo = repoInput.value.trim();
+    if (s.repos.some((r) => r.repo === repo) && pending !== repo) { pending = repo; out.replaceChildren(el('p', 'note', `${repo} already has a secret. Press again to replace it: the old one stops working now.`)); return; }
+    const res = await call<{ repo?: string; secret?: string; error?: string }>('newSecret', { repo });
+    pending = '';
+    if (res.error) { out.replaceChildren(el('p', 'note error', res.error)); return; }
+    s.repos = [...s.repos.filter((r) => r.repo !== res.repo), { repo: res.repo!, createdBy: 'you', createdAt: new Date().toISOString() }].sort((a, z) => a.repo.localeCompare(z.repo));
+    drawRepos();
+    out.replaceChildren(el('code', 'wrap', res.secret!), el('p', 'note', `Shown once. Add it to ${res.repo} as the repository secret DOTTO_SECRET now.`));
+    say(`Secret made for ${res.repo} · copy it now`);
   });
-  secretRow.append(document.createTextNode('Add a repository secret DOTTO_SECRET: '), make, confirmLine, secretOut);
-  const workflow = el('li'); workflow.append(document.createTextNode('Add the check to .github/workflows/dotto.yml:'), el('pre', undefined, WORKFLOW));
+  secretRow.append(form, out, list);
+  const workflow = el('li'); workflow.append(document.createTextNode('Add the check to .github/workflows/dotto.yml, then make it required in branch protection:'), el('pre', undefined, WORKFLOW));
   steps.append(urlRow, secretRow, workflow);
-  app.append(steps, el('p', 'note', 'Only field names, types, dependent type names and issue keys are sent. Never file paths or code.'));
+  app.append(steps, el('p', 'note', 'Only field names, types, dependent type names, issue keys, the repo, commit and PR number are sent. Never file paths or code. Pull requests from forks are skipped: GitHub gives them no secrets.'));
 }
-const WORKFLOW = `on: pull_request
+const WORKFLOW = `on:
+  pull_request:
+  push:
+    branches: [main]
 jobs:
   dotto:
     runs-on: ubuntu-latest

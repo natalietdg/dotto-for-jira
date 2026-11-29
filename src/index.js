@@ -1,39 +1,59 @@
-// Dotto for Jira: CI posts the breaking contract changes in a PR; the issue it names holds who acknowledged each one.
+// Dotto for Jira: CI posts the breaking contract changes in a PR; the issues it names hold who acknowledged each one.
 import api, { route, webTrigger } from '@forge/api';
-import { kvs } from '@forge/kvs';
+import { kvs, WhereConditions } from '@forge/kvs';
 import Resolver from '@forge/resolver';
 import { randomBytes } from 'node:crypto';
-import { MODES, evaluate, evidenceCsv, parseReport, verifySignature } from './gate.js';
+import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignature } from './gate.js';
+import { evidenceCsv } from './csv.js';
 
-const SECRET = 'ci-secret';
 const SETTINGS = 'settings'; // { mode: 'block' | 'warn', savedBy, savedAt }
+const REPOS = 'repos'; // [{ repo, createdBy, createdAt }]: the repos that have a CI secret
 const TRIGGER = 'dotto-report';
-const reportsKey = (issueKey) => `reports:${issueKey}`; // { [repo]: { sha, pr, branch, at, breaks } }, the latest run per repo
-const acksKey = (issueKey) => `acks:${issueKey}`; // [{ breakId, repo, label, by, byId, at, reason }], only ever appended to
+const secretKey = (repo) => `ci-secret:${repoId(repo)}`; // one secret per repo, so a repo can only report as itself
+const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, issueKeys, at, ts, breaks }: the latest run of one PR
+const ackKey = (id, breakId) => `ack:${id}:${breakId}`; // one key per acknowledgement, written once, never overwritten
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': ['application/json'] }, body: JSON.stringify(body) });
 const header = (headers, name) => { const v = headers?.[name] ?? headers?.[name.toLowerCase()]; return Array.isArray(v) ? v[0] : v; };
 export const readMode = async () => { const s = await kvs.get(SETTINGS); return MODES.includes(s?.mode) ? s.mode : 'block'; };
 
-// Issue keys CI found that are real issues on this site; a typo in a branch name names nothing.
-async function existingIssueKeys(keys) {
-  const found = await Promise.all(keys.map(async (key) => { try { return (await api.asApp().requestJira(route`/rest/api/3/issue/${key}?fields=summary`)).ok ? key : null; } catch { return null; } }));
-  return found.filter(Boolean);
+// Every stored value under a key prefix, through the query cursor.
+async function queryAll(prefix) {
+  const out = [];
+  let cursor;
+  do {
+    const q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(50);
+    const { results = [], nextCursor } = await (cursor ? q.cursor(cursor) : q).getMany();
+    out.push(...results);
+    cursor = nextCursor;
+  } while (cursor);
+  return out;
 }
-const acksFor = async (issueKeys) => (await Promise.all(issueKeys.map(async (k) => (await kvs.get(acksKey(k))) ?? []))).flat();
+const acksOfRun = async (id) => (await queryAll(`ack:${id}:`)).map((r) => r.value);
+
+// Issue keys CI found that are real issues, as Jira names them now: a moved issue reports under its new key.
+async function canonicalIssueKeys(keys) {
+  const found = await Promise.all(keys.map(async (key) => {
+    try { const res = await api.asApp().requestJira(route`/rest/api/3/issue/${key}?fields=summary`); return res.ok ? (await res.json()).key ?? key : null; } catch { return null; }
+  }));
+  return [...new Set(found.filter(Boolean))];
+}
 
 // The web trigger CI calls on every run, re-runs included: it always answers from the acknowledgements as they are now.
 export async function report(request) {
   const body = typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {});
-  const refused = verifySignature({ body, timestamp: header(request.headers, 'x-dotto-timestamp'), signature: header(request.headers, 'x-dotto-signature'), secret: await kvs.getSecret(SECRET) });
-  if (refused) return json(401, { status: 'error', message: refused });
   const { report: r, error } = parseReport(body);
   if (error) return json(400, { status: 'error', message: error });
-  const [mode, issueKeys] = await Promise.all([readMode(), existingIssueKeys(r.issueKeys)]);
-  const result = evaluate(r, { acks: await acksFor(issueKeys), mode, knownIssueKeys: issueKeys });
-  const at = new Date().toISOString();
-  const stored = result.breaks.map(({ acknowledged, ...b }) => b);
-  await Promise.all(issueKeys.map(async (k) => kvs.set(reportsKey(k), { ...((await kvs.get(reportsKey(k))) ?? {}), [r.repo]: { sha: r.sha, pr: r.pr, branch: r.branch, at, breaks: stored } })));
+  const ts = Number(header(request.headers, 'x-dotto-timestamp'));
+  const refused = verifySignature({ body, timestamp: header(request.headers, 'x-dotto-timestamp'), signature: header(request.headers, 'x-dotto-signature'), secret: await kvs.getSecret(secretKey(r.repo)) });
+  if (refused) return json(401, { status: 'error', message: refused });
+  const id = runId(r);
+  const [mode, issueKeys, acks] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id)]);
+  const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
+  if (stored.some((s) => s && s.ts > ts)) return json(409, { status: 'error', message: 'A newer run of this PR is already recorded. Re-run the check.' }); // a replayed older report never replaces a newer one
+  const result = evaluate(r, { acks, mode, knownIssueKeys: issueKeys });
+  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, issueKeys, at: new Date().toISOString(), ts, breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
+  await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), run)));
   return json(200, result);
 }
 
@@ -46,12 +66,17 @@ async function canEdit(issueKey) {
 }
 const me = async () => { const res = await api.asUser().requestJira(route`/rest/api/3/myself`); const u = await res.json(); return { accountId: u.accountId, displayName: u.displayName }; };
 
-// One issue's runs, each break with its acknowledgement as it stands now.
+// One issue's PR runs, each break with its acknowledgement on that PR, whichever of the PR's issues it was given on.
 async function issueView(issueKey) {
-  const [reports, acks, mode] = await Promise.all([kvs.get(reportsKey(issueKey)), kvs.get(acksKey(issueKey)), readMode()]);
-  const runs = Object.entries(reports ?? {}).map(([repo, run]) => ({ repo, ...run, ...evaluate({ repo, issueKeys: [issueKey], breaks: run.breaks }, { acks: acks ?? [], mode }) }));
+  const [rows, mode] = await Promise.all([queryAll(`run:${issueKey}:`), readMode()]);
+  const runs = await Promise.all(rows.map(async ({ key, value: run }) => {
+    const id = key.slice(`run:${issueKey}:`.length);
+    const acks = await acksOfRun(id);
+    return { runId: id, ...run, ...evaluate({ repo: run.repo, issueKeys: run.issueKeys, breaks: run.breaks }, { acks, mode, knownIssueKeys: run.issueKeys }), acks };
+  }));
   return { issueKey, mode, runs: runs.sort((a, b) => b.at.localeCompare(a.at)) };
 }
+const publicView = (view) => ({ ...view, runs: view.runs.map(({ acks, ts, ...run }) => run) });
 
 const resolver = new Resolver();
 const issueKeyOf = (context) => context?.extension?.issue?.key;
@@ -59,28 +84,38 @@ const issueKeyOf = (context) => context?.extension?.issue?.key;
 resolver.define('issueGates', async ({ context }) => {
   const issueKey = issueKeyOf(context);
   if (!issueKey) return { error: 'Open this from an issue.' };
-  return { ...(await issueView(issueKey)), canAcknowledge: await canEdit(issueKey) };
+  return { ...publicView(await issueView(issueKey)), canAcknowledge: await canEdit(issueKey) };
 });
 
+const prName = (run) => (run.pr ? `PR #${run.pr}` : `branch ${run.branch}`);
 resolver.define('acknowledge', async ({ payload, context }) => {
   const issueKey = issueKeyOf(context);
   const reason = String(payload?.reason ?? '').trim().slice(0, 300);
   if (!reason) return { error: 'Say in one line why this break is fine to ship.' };
   if (!(await canEdit(issueKey))) return { error: 'Only someone who can edit this issue acknowledges a break on it.' };
   const view = await issueView(issueKey);
-  const target = view.runs.flatMap((run) => run.breaks.map((b) => ({ ...b, repo: run.repo }))).find((b) => b.id === payload?.breakId);
-  if (!target) return { error: 'That break is no longer in the latest run for this issue.' };
+  const run = view.runs.find((r) => r.runId === payload?.runId);
+  const target = run?.breaks.find((b) => b.id === payload?.breakId);
+  if (!target) return { error: 'That break is no longer in the latest run of this PR.' };
   if (target.acknowledged) return { error: 'Already acknowledged.' };
   const who = await me();
-  const acks = (await kvs.get(acksKey(issueKey))) ?? [];
-  await kvs.set(acksKey(issueKey), [...acks, { breakId: target.id, repo: target.repo, label: target.label, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason }]);
-  return { ...(await issueView(issueKey)), canAcknowledge: true };
+  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
+  try { await kvs.set(ackKey(run.runId, target.id), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
+  // The issue's own history keeps it too, outside app storage.
+  const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)}: ${reason}`;
+  try { await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
+  return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
 
+// Every break in every PR run on this issue, plus acknowledgements whose break has left the latest run.
 resolver.define('evidenceCsv', async ({ context }) => {
   const issueKey = issueKeyOf(context);
   const view = await issueView(issueKey);
-  return { name: `dotto-${issueKey}.csv`, csv: evidenceCsv(view.runs.flatMap((run) => run.breaks.map((b) => ({ ...b, issueKey, repo: run.repo, sha: run.sha, pr: run.pr, reportedAt: run.at })))) };
+  const rows = view.runs.flatMap((run) => [
+    ...run.breaks.map((b) => ({ ...b, issueKey, repo: run.repo, pr: run.pr, sha: run.sha, reportedAt: run.at, current: true })),
+    ...run.acks.filter((a) => !run.breaks.some((b) => b.id === a.breakId)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], acknowledged: a, reportedAt: '', current: false })),
+  ]);
+  return { name: `dotto-${issueKey}.csv`, csv: evidenceCsv(rows) };
 });
 
 export const handler = resolver.getDefinitions();
@@ -94,10 +129,10 @@ async function isAdmin() {
   } catch { return false; }
 }
 const adminOnly = (fn) => async (req) => ((await isAdmin()) ? fn(req) : { error: 'Only a Jira admin changes Dotto settings.' });
-// Block or Warn, and the CI secret (shown once, then only whether one exists).
+// Block or Warn, and the repos with a CI secret (a secret is shown once, then only that it exists).
 admin.define('settings', adminOnly(async () => {
-  const [s, secret] = await Promise.all([kvs.get(SETTINGS), kvs.getSecret(SECRET)]);
-  return { mode: MODES.includes(s?.mode) ? s.mode : 'block', savedBy: s?.savedBy ?? null, savedAt: s?.savedAt ?? null, hasSecret: Boolean(secret), url: await webTrigger.getUrl(TRIGGER) };
+  const [s, repos] = await Promise.all([kvs.get(SETTINGS), kvs.get(REPOS)]);
+  return { mode: MODES.includes(s?.mode) ? s.mode : 'block', savedBy: s?.savedBy ?? null, savedAt: s?.savedAt ?? null, repos: repos ?? [], url: await webTrigger.getUrl(TRIGGER) };
 }));
 admin.define('saveMode', adminOnly(async ({ payload }) => {
   if (!MODES.includes(payload?.mode)) return { error: 'Pick Block or Warn.' };
@@ -105,9 +140,14 @@ admin.define('saveMode', adminOnly(async ({ payload }) => {
   await kvs.set(SETTINGS, { mode: payload.mode, savedBy: who.displayName, savedAt: new Date().toISOString() });
   return { mode: payload.mode, savedBy: who.displayName };
 }));
-admin.define('newSecret', adminOnly(async () => {
+admin.define('newSecret', adminOnly(async ({ payload }) => {
+  const repo = String(payload?.repo ?? '').trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { error: 'Give the repo as owner/name, like acme/payments.' };
   const secret = randomBytes(32).toString('hex');
-  await kvs.setSecret(SECRET, secret);
-  return { secret, url: await webTrigger.getUrl(TRIGGER) }; // the old secret stops working now
+  await kvs.setSecret(secretKey(repo), secret);
+  const who = await me();
+  const repos = ((await kvs.get(REPOS)) ?? []).filter((r) => r.repo !== repo);
+  await kvs.set(REPOS, [...repos, { repo, createdBy: who.displayName, createdAt: new Date().toISOString() }].sort((a, b) => a.repo.localeCompare(b.repo)));
+  return { repo, secret, url: await webTrigger.getUrl(TRIGGER) }; // this repo's old secret stops working now
 }));
 export const adminHandler = admin.getDefinitions();

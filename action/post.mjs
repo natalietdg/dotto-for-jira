@@ -1,21 +1,24 @@
 // The CI half: Dotto's breaking changes for this PR, signed and sent to Jira; the reply decides the check.
-// Reads drift.json and graph.json (from `dotto scan` and `dotto crawl`) and .dotto/exceptions.json if the repo has one.
+// Needs drift.json and graph.json written by this run's `dotto crawl` and `dotto scan`, and DOTTO_SCAN_EXIT from scan.
 import { createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
-const ISSUE_KEY = /\b[A-Z][A-Z0-9]+-\d+\b/g;
+// Keys like KAN-13 or kan-13, between any non-alphanumerics: feature/kan-13-x, KAN-13_fix, MY_PROJ-7.
+const ISSUE_KEY = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9_]*-\d+)(?=$|[^A-Za-z0-9])/g;
+const NOT_KEYS = new Set(['UTF-8', 'UTF-16', 'SHA-1', 'SHA-256', 'SHA-512', 'ISO-8601', 'ES-2022']);
 const readJson = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback);
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
 export function issueKeysFrom(branch, subjects) {
-  return [...new Set([branch, ...subjects].flatMap((s) => String(s ?? '').match(ISSUE_KEY) ?? []))];
+  const keys = [branch, ...subjects].flatMap((s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase()));
+  return [...new Set(keys)].filter((k) => !NOT_KEYS.has(k));
 }
 
-// Everything downstream of a changed type, up to three hops, by name: "could affect", never "will break".
 // Node ids are `file:Type`, field edges `file:Type:field`: only type-to-type edges are followed.
 const isTypeId = (id) => String(id).split(':').length === 2;
+// Everything downstream of a changed type, up to three hops, by name: "could affect", never "will break".
 export function dependentsOf(nodeId, edges, depth = 3) {
   const typeEdges = Object.values(edges).filter((e) => isTypeId(e.source) && isTypeId(e.target));
   const seen = new Set([nodeId]);
@@ -27,30 +30,47 @@ export function dependentsOf(nodeId, edges, depth = 3) {
   return [...seen].filter((id) => id !== nodeId).map((id) => id.split(':')[1]);
 }
 
-// Breaking changes only, as names and types; a change the repo already approved carries its reason.
+const asText = (v) => (v && typeof v === 'object' ? v.type ?? '' : String(v ?? ''));
+// Breaking changes only, as names and types. A removed type is one break. `exceptions` come from the PR's base,
+// so a PR can't approve its own break; an entry names the schema and field it covers.
 export function breaksFrom(drift, graph, exceptions = []) {
-  const approved = (b) => exceptions.find((x) => x.schema === b.schema && (!x.field || x.field === b.field));
-  return (drift.diffs ?? []).filter((d) => d.breaking).flatMap((d) => (d.changes ?? []).filter((c) => c.breaking).map((c) => {
-    const b = { schema: d.name, field: c.path ?? '', kind: c.type, from: String(c.oldValue ?? ''), to: String(c.newValue ?? ''), affects: dependentsOf(d.nodeId, graph.edges ?? {}) };
-    const ok = approved(b);
-    return ok ? { ...b, inRepo: ok.reason || 'listed in .dotto/exceptions.json' } : b;
-  }));
+  const approved = (b) => exceptions.find((x) => x.schema === b.schema && (x.field ?? '') === b.field && (!x.kind || x.kind === b.kind));
+  const withRepoOk = (b) => { const ok = approved(b); return ok ? { ...b, inRepo: ok.reason || 'listed in .dotto/exceptions.json' } : b; };
+  return (drift.diffs ?? []).filter((d) => d.breaking).flatMap((d) => {
+    const affects = dependentsOf(d.nodeId, graph.edges ?? {});
+    if (d.changeType === 'removed' || !(d.changes ?? []).length) return [withRepoOk({ schema: d.name, field: '', kind: 'type_removed', from: d.name, to: '', affects })];
+    return d.changes.filter((c) => c.breaking).map((c) => withRepoOk({ schema: d.name, field: c.path ?? '', kind: c.type, from: asText(c.oldValue), to: asText(c.newValue), affects }));
+  });
 }
 
 export const signed = (body, secret, ts = Math.floor(Date.now() / 1000)) => ({ 'x-dotto-timestamp': String(ts), 'x-dotto-signature': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` });
+const fail = (message) => { console.log(`::error::Dotto · ${message}`); process.exit(1); };
 
 async function main() {
-  const { DOTTO_URL: url, DOTTO_SECRET: secret, DOTTO_BASE: base, GITHUB_REPOSITORY: repo, GITHUB_HEAD_REF: headRef, GITHUB_REF_NAME: refName, GITHUB_EVENT_PATH: eventPath } = process.env;
-  if (!url || !secret) { console.log('::error::Set DOTTO_URL and DOTTO_SECRET from Jira → Apps → Dotto settings.'); process.exit(1); }
-  const event = readJson(eventPath ?? '', {});
-  const branch = headRef || refName || git('rev-parse', '--abbrev-ref', 'HEAD');
-  const subjects = git('log', '--format=%s', `${base}..HEAD`).split('\n');
+  const env = process.env;
+  const event = readJson(env.GITHUB_EVENT_PATH || '', {});
+  const fork = Boolean(event.pull_request?.head?.repo?.fork);
+  if (!env.DOTTO_URL || !env.DOTTO_SECRET) {
+    if (fork) { console.log('::notice::Dotto · skipped: GitHub gives no secrets to pull requests from forks. Run it on the merge to main.'); process.exit(0); }
+    fail('Set DOTTO_URL and DOTTO_SECRET from Jira → Apps → Dotto settings.');
+  }
+  const base = env.DOTTO_BASE;
+  if (!base || /^0+$/.test(base)) fail('No base commit to compare against. On push events this is the previous commit; the first push of a branch has none.');
+  if (env.DOTTO_SCAN_EXIT === '2') fail('dotto scan failed (see its output above), so nothing was checked.');
+  const head = git('rev-parse', 'HEAD');
+  const drift = readJson('drift.json', null);
+  if (!drift || drift.headCommit !== head) fail('dotto scan wrote no result for this commit, so nothing was checked.'); // a crashed or stale scan never passes
+  let subjects;
+  try { subjects = git('log', '--format=%s', `${base}..HEAD`).split('\n'); } catch { fail(`Base ${base.slice(0, 12)} is not in this clone. Use actions/checkout with fetch-depth: 0.`); }
+  let exceptions = [];
+  try { exceptions = JSON.parse(git('show', `${base}:.dotto/exceptions.json`)); } catch { /* no exceptions file at the base */ }
+  const branch = env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || git('rev-parse', '--abbrev-ref', 'HEAD');
   const body = JSON.stringify({
-    repo, sha: git('rev-parse', 'HEAD'), pr: event.pull_request?.number ?? null, branch,
+    repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, pr: event.pull_request?.number ?? null, branch,
     issueKeys: issueKeysFrom(branch, subjects),
-    breaks: breaksFrom(readJson('drift.json', { diffs: [] }), readJson('graph.json', { edges: {} }), readJson('.dotto/exceptions.json', [])),
+    breaks: breaksFrom(drift, readJson('graph.json', { edges: {} }), Array.isArray(exceptions) ? exceptions : []),
   });
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, secret) }, body });
+  const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body });
   const reply = await res.json().catch(() => ({ status: 'error', message: `Jira answered ${res.status}` }));
   for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
   console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${reply.message}`);

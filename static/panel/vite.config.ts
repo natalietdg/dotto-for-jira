@@ -4,4 +4,5 @@ import { defineConfig } from 'vite';
 export default defineConfig({
   base: './',
   build: { outDir: 'dist', emptyOutDir: true, target: 'es2022' },
+  server: { fs: { allow: ['..', '../..'] } }, // csv.js lives in the Forge function's folder
 });
