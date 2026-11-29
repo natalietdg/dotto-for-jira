@@ -1,8 +1,10 @@
 // Dotto for Jira: CI posts the breaking contract changes in a PR; the issues it names hold who acknowledged each one.
 import api, { route, webTrigger } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
-import Resolver from '@forge/resolver';
+import ResolverModule from '@forge/resolver';
 import { randomBytes } from 'node:crypto';
+// The package is CommonJS without an __esModule flag, so under "type": "module" the default import is the whole exports object.
+const Resolver = ResolverModule.default ?? ResolverModule;
 import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignature } from './gate.js';
 import { evidenceCsv } from './csv.js';
 
