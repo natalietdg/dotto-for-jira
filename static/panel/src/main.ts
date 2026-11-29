@@ -141,7 +141,7 @@ function issuePanel(v: IssueView): void {
 
 // ---- Admin settings
 function settingsPage(s: Settings): void {
-  app.replaceChildren(el('h1', 'title', 'Dotto settings'));
+  app.replaceChildren(...(demo ? [el('h1', 'title', 'Dotto settings')] : [])); // Jira already titles the admin page
   if (s.error) { app.append(el('p', 'note error', s.error)); return; }
   const mode = el('fieldset', 'modes');
   mode.append(el('legend', undefined, 'When a PR has a breaking contract change'));
