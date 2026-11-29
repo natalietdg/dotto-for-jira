@@ -38,6 +38,6 @@ permissions:
     styles:
       - unsafe-inline
 app:
-  id: ari:cloud:ecosystem::app/REGISTER-ME
+  id: ari:cloud:ecosystem::app/d3671827-58ea-4951-bb18-0cc6fb5eb1c5
   runtime:
     name: nodejs22.x
