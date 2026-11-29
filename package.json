@@ -1,0 +1,23 @@
+{
+  "name": "dotto-for-jira",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dotto for Jira: a PR's breaking contract changes fail its check until someone acknowledges each one on the Jira issue. Codegeist 2026, Software Teams.",
+  "type": "module",
+  "scripts": {
+    "build:panel": "npm --prefix static/panel run build",
+    "test": "vitest run",
+    "check": "npm --prefix static/panel run typecheck && vitest run && npm run build:panel"
+  },
+  "dependencies": {
+    "@forge/api": "^8.5.0",
+    "@forge/kvs": "^2.1.2",
+    "@forge/resolver": "^1.6.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

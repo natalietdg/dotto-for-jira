@@ -1,0 +1,32 @@
+name: Dotto contract check
+description: Fails the PR while a breaking contract change has not been acknowledged on its Jira issue.
+inputs:
+  url:
+    description: The web trigger URL from Jira → Apps → Dotto settings.
+    required: true
+  secret:
+    description: The CI secret from Dotto settings, stored as a repository secret.
+    required: true
+  base:
+    description: The commit to compare against. Defaults to the PR's base.
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  dotto:
+    description: The Dotto package to run.
+    required: false
+    default: '@natalietdg/dotto@1'
+runs:
+  using: composite
+  steps:
+    - name: Scan for breaking contract changes
+      shell: bash
+      run: |
+        npx -y ${{ inputs.dotto }} crawl
+        npx -y ${{ inputs.dotto }} scan --base "${{ inputs.base }}" || true
+    - name: Ask Jira
+      shell: bash
+      env:
+        DOTTO_URL: ${{ inputs.url }}
+        DOTTO_SECRET: ${{ inputs.secret }}
+        DOTTO_BASE: ${{ inputs.base }}
+      run: node "${{ github.action_path }}/post.mjs"

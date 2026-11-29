@@ -1,0 +1,4 @@
+node_modules/
+static/panel/node_modules/
+static/panel/dist/
+.DS_Store
