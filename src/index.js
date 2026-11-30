@@ -41,12 +41,14 @@ async function canonicalIssueKeys(keys) {
     try {
       const res = await api.asApp().requestJira(route`/rest/api/3/issue/${key}?fields=summary`);
       if (res.ok) return { key: (await res.json()).key ?? key };
-      return res.status === 404 ? {} : { unanswered: key };
+      if (res.status === 404) return {};
+      return [401, 403].includes(res.status) ? { unanswered: key, refused: true } : { unanswered: key };
     } catch { return { unanswered: key }; }
   }));
-  return { keys: [...new Set(found.map((f) => f.key).filter(Boolean))], unanswered: found.map((f) => f.unanswered).filter(Boolean) };
+  return { keys: [...new Set(found.map((f) => f.key).filter(Boolean))], unanswered: found.map((f) => f.unanswered).filter(Boolean), refused: found.some((f) => f.refused) };
 }
-const busyJiraMessage = (keys) => `Jira didn't answer for ${keys.join(', ')}. Try again in a minute.`;
+// A 401/403 won't clear by waiting: it means the app has lost access, so an admin is named instead of "try again".
+const jiraUnansweredMessage = (keys, refused = false) => (refused ? `Jira refused Dotto access to ${keys.join(', ')}. A Jira admin checks the app's access.` : `Jira didn't answer for ${keys.join(', ')}. Try again in a minute.`);
 
 const MAX_RUN_BYTES = 200 * 1024;
 const sizeOf = (v) => Buffer.byteLength(JSON.stringify(v));
@@ -63,8 +65,8 @@ export async function report(request) {
   const refused = verifySignature({ body, timestamp: header(request.headers, 'x-dotto-timestamp'), signature: header(request.headers, 'x-dotto-signature'), secret: await kvs.getSecret(secretKey(r.repo)) });
   if (refused) return json(401, { status: 'error', message: refused });
   const id = runId(r);
-  const [mode, { keys: issueKeys, unanswered }, acks] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id)]);
-  if (unanswered.length) return json(503, { status: 'error', message: `${busyJiraMessage(unanswered)} Re-run the check.` });
+  const [mode, { keys: issueKeys, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id)]);
+  if (unanswered.length) return json(503, { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` });
   const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
   // Ordered by commit time, not arrival: an older commit's slower run never replaces a newer commit's.
   if (stored.some((s) => s && Date.parse(s.committedAt) > Date.parse(r.committedAt))) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
@@ -119,8 +121,8 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   if (!target) return { error: 'That break is no longer in the latest run of this PR.' };
   if (target.acknowledged) return { error: 'Already acknowledged.' };
   // The PR author picks the issue keys, so one editable issue is not enough: the acknowledgement counts on all of them.
-  const { keys: stillThere, unanswered } = await canonicalIssueKeys(run.issueKeys); // a deleted issue can't hold an acknowledgement back
-  if (unanswered.length) return { error: busyJiraMessage(unanswered) };
+  const { keys: stillThere, unanswered, refused: accessRefused } = await canonicalIssueKeys(run.issueKeys); // a deleted issue can't hold an acknowledgement back
+  if (unanswered.length) return { error: jiraUnansweredMessage(unanswered, accessRefused) };
   const notEditable = (await Promise.all(stillThere.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
   if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();

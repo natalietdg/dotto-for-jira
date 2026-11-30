@@ -32,6 +32,12 @@ describe('D1 · a busy Jira fails closed', () => {
     expect(r.status).toBe('error');
     expect(r.message).toMatch(/KAN-14.*Re-run the check/);
   });
+  it('a 403 names an admin, not "try again"', async () => {
+    state.refusedIssues = ['KAN-14'];
+    const r = await post(run);
+    expect(r.status).toBe('error');
+    expect(r.message).toBe("Jira refused Dotto access to KAN-14. A Jira admin checks the app's access.");
+  });
   it('a deleted issue (404) still drops out, so it never holds an acknowledgement back', async () => {
     await post(run);
     state.issues.delete('KAN-14');
