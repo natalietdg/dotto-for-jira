@@ -14,7 +14,7 @@ inputs:
   dotto:
     description: The Dotto package to run, pinned to an exact version.
     required: false
-    default: '@natalietdg/dotto@1.1.3'
+    default: '@natalietdg/dotto@1.1.4'
 runs:
   using: composite
   steps:
