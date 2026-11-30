@@ -19,7 +19,7 @@ runs:
     - name: Scan for breaking contract changes
       shell: bash
       env:
-        DOTTO_PKG: '@natalietdg/dotto@1.1.4'
+        DOTTO_PKG: '@natalietdg/dotto@1.1.5'
         DOTTO_BASE: ${{ inputs.base }}
       run: |
         rm -f drift.json graph.json

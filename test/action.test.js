@@ -63,7 +63,7 @@ describe('the Action as shipped', () => {
     const yml = readFileSync(join(ACTION, 'action.yml'), 'utf8');
     expect(yml).toContain('run: node "$GITHUB_ACTION_PATH/run.mjs"');
     expect(yml).not.toMatch(/^ {2}dotto:/m); // no input to swap the scanner
-    expect(yml).toContain("DOTTO_PKG: '@natalietdg/dotto@1.1.4'");
+    expect(yml).toContain("DOTTO_PKG: '@natalietdg/dotto@1.1.5'");
     expect(yml).toContain('github.event.merge_group.base_sha');
     expect(WORKFLOW).not.toMatch(/push:/);
     expect(WORKFLOW).toMatch(/pull_request:\n {2}merge_group:/);
