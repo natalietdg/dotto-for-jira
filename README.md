@@ -35,7 +35,7 @@ jobs:
 3. Make `dotto` a **required status check** (branch protection or a ruleset). Block only blocks a merge once the check is required.
 4. A PR can edit its own workflow, and so turn the check off. Protect `.github/` with a `CODEOWNERS` entry and required code-owner review, or run Dotto as an organization required workflow.
 
-There is no `push:` trigger on purpose: a push run has no PR, so it never sees the PR's acknowledgements and would turn main red after an acknowledged merge. Pull requests from forks, and Dependabot PRs without Dependabot secrets, fail with a note saying why: GitHub gives them no secrets, and a required check must not pass unchecked. A merge queue run checks a fork PR before merge; add the two secrets as Dependabot secrets for Dependabot PRs.
+There is no `push:` trigger on purpose: a push run has no PR, so it never sees the PR's acknowledgements and would turn main red after an acknowledged merge. Pull requests from forks, and Dependabot PRs without Dependabot secrets, fail with a note saying why: GitHub gives them no secrets, and a required check must not pass unchecked. This holds in Warn mode too, because without secrets the check can't read the mode. A merge queue run checks a fork PR before merge; add the two secrets as Dependabot secrets for Dependabot PRs.
 
 ## Approve a planned change in the repo
 

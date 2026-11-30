@@ -28,6 +28,13 @@ describe('1 · an acknowledgement needs edit on every issue the PR names', () =>
     expect((await ack('KAN-14')).error).toMatch(/also names KAN-13/);
     expect((await post(run())).status).toBe('fail');
   });
+  it('an issue deleted after the report does not hold the acknowledgement back', async () => {
+    await post(run());
+    state.issues.delete('KAN-14');
+    state.cannotEdit = ['KAN-14'];
+    expect((await ack('KAN-13')).error).toBeUndefined();
+    expect((await post(run({ issueKeys: ['KAN-13'] }))).status).toBe('pass');
+  });
   it('comments on every named issue and records where it was given', async () => {
     await post(run());
     await ack('KAN-14');
@@ -49,8 +56,8 @@ describe('3 · a large run is recorded with its affects cut, not crashed', () =>
   });
 });
 
-describe('7 · CSV cells with a semicolon are quoted', () => {
+describe('7 · a semicolon never starts a formula cell in ;-locale Excel', () => {
   it('keeps "x;=1+1" in one cell', () => {
-    expect(evidenceCsv([{ issueKey: 'KAN-13', repo: 'a/b', label: 'x;=1+1', affects: [] }])).toContain('"x;=1+1"');
+    expect(evidenceCsv([{ issueKey: 'KAN-13', repo: 'a/b', label: 'x;=1+1', affects: [] }])).toContain(`"x;'=1+1"`);
   });
 });

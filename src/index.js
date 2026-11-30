@@ -112,7 +112,8 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   if (!target) return { error: 'That break is no longer in the latest run of this PR.' };
   if (target.acknowledged) return { error: 'Already acknowledged.' };
   // The PR author picks the issue keys, so one editable issue is not enough: the acknowledgement counts on all of them.
-  const notEditable = (await Promise.all(run.issueKeys.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
+  const stillThere = await canonicalIssueKeys(run.issueKeys); // a deleted issue can't hold an acknowledgement back
+  const notEditable = (await Promise.all(stillThere.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
   if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();
   const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
@@ -120,7 +121,7 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   // The issue's own history keeps it too, outside app storage.
   const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
   // Every issue the PR names gets the comment, so each one's history shows the sign-off.
-  for (const key of run.issueKeys) try { await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
+  for (const key of stillThere) try { await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
   return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
 

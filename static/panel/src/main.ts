@@ -62,7 +62,7 @@ function say(text: string, link?: { href: string; label: string }): void {
   line.setAttribute('role', 'status');
   line.addEventListener('click', () => line.remove());
   document.body.append(line);
-  if (!link) setTimeout(() => line.remove(), 4000); // a line with a link stays until tapped
+  setTimeout(() => line.remove(), 4000);
 }
 // Clipboard API first; Jira's iframe may block it, so fall back to selecting a hidden field and copying.
 async function copyText(text: string): Promise<boolean> {
@@ -119,8 +119,7 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
       const next = await call<IssueView>('acknowledge', { runId: run.runId, breakId: b.id, reason: input.value });
       go.disabled = false;
       if (next.error) { note.textContent = next.error; return; }
-      const checks = run.pr ? { href: `https://github.com/${run.repo}/pull/${run.pr}/checks`, label: 'Re-run the check' } : undefined; // GitHub re-runs only from its own page
-      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema}`, checks);
+      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema} · re-run the check on GitHub`);
       rerender(next);
     });
     row.append(form);
@@ -144,6 +143,7 @@ function issuePanel(v: IssueView): void {
     const meta = el('p', 'run-meta');
     meta.append(el('span', 'repo', r.repo), document.createTextNode(` · ${r.pr ? `PR #${r.pr} · ` : ''}`), el('code', undefined, r.sha.slice(0, 7)), document.createTextNode(` · checked ${when(r.at)}`));
     run.append(meta);
+    if (r.pr) { const rerun = el('a', undefined, 'Re-run the check'); rerun.href = `https://github.com/${r.repo}/pull/${r.pr}/checks`; rerun.target = '_blank'; rerun.rel = 'noopener'; meta.append(document.createTextNode(' · '), rerun); } // GitHub re-runs only from its own page
     if (r.issueKeys.length > 1) meta.append(document.createTextNode(` · also on ${r.issueKeys.filter((k) => k !== v.issueKey).join(', ')}`));
     for (const b of [...r.breaks].sort((a, z) => Number(Boolean(a.acknowledged)) - Number(Boolean(z.acknowledged)))) run.append(breakRow(b, r, v, rerender));
     app.append(run);
@@ -214,7 +214,7 @@ function settingsPage(s: Settings): void {
   const required = el('li'); required.append(document.createTextNode('Make the dotto check a required status check in branch protection or a ruleset. A PR can edit its own workflow, so protect .github/ with CODEOWNERS review, or run Dotto as an organization required workflow.'));
   const exceptions = el('li'); exceptions.append(document.createTextNode('Optional: approve planned changes in .dotto/exceptions.json. Each entry matches one exact change (schema, field, kind and to; from is optional), and only the file on the base branch counts:'), el('pre', undefined, EXCEPTION_EXAMPLE));
   steps.append(urlRow, secretRow, workflow, required, exceptions);
-  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time and PR number, and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks are skipped: GitHub gives them no secrets.'));
+  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time and PR number, and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.'));
 }
 
 async function start(): Promise<void> {

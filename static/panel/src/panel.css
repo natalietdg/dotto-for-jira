@@ -76,3 +76,4 @@ button.copy { padding: 2px 8px; font-size: 12px; line-height: 16px; vertical-ali
 .done-line a { color: inherit; }
 
 .foot button.link { min-height: 24px; } /* 24px minimum target */
+.copy { min-height: 24px; } /* 24px minimum target */
