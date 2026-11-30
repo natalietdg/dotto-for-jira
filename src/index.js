@@ -7,12 +7,13 @@ import { randomBytes } from 'node:crypto';
 const Resolver = ResolverModule.default ?? ResolverModule;
 import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignature } from './gate.js';
 import { evidenceCsv } from './csv.js';
+import { normalRepo } from './setup.js';
 
 const SETTINGS = 'settings'; // { mode: 'block' | 'warn', savedBy, savedAt }
 const REPOS = 'repos'; // [{ repo, createdBy, createdAt }]: the repos that have a CI secret
 const TRIGGER = 'dotto-report';
 const secretKey = (repo) => `ci-secret:${repoId(repo)}`; // one secret per repo, so a repo can only report as itself
-const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, issueKeys, at, ts, breaks }: the latest run of one PR
+const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, committedAt, issueKeys, at, breaks }: the latest run of one PR
 const ackKey = (id, breakId) => `ack:${id}:${breakId}`; // one key per acknowledgement, written once, never overwritten
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': ['application/json'] }, body: JSON.stringify(body) });
@@ -46,15 +47,15 @@ export async function report(request) {
   const body = typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {});
   const { report: r, error } = parseReport(body);
   if (error) return json(400, { status: 'error', message: error });
-  const ts = Number(header(request.headers, 'x-dotto-timestamp'));
   const refused = verifySignature({ body, timestamp: header(request.headers, 'x-dotto-timestamp'), signature: header(request.headers, 'x-dotto-signature'), secret: await kvs.getSecret(secretKey(r.repo)) });
   if (refused) return json(401, { status: 'error', message: refused });
   const id = runId(r);
   const [mode, issueKeys, acks] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id)]);
   const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
-  if (stored.some((s) => s && s.ts > ts)) return json(409, { status: 'error', message: 'A newer run of this PR is already recorded. Re-run the check.' }); // a replayed older report never replaces a newer one
+  // Ordered by commit time, not arrival: an older commit's slower run never replaces a newer commit's.
+  if (stored.some((s) => s && Date.parse(s.committedAt) > Date.parse(r.committedAt))) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
   const result = evaluate(r, { acks, mode, knownIssueKeys: issueKeys });
-  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, issueKeys, at: new Date().toISOString(), ts, breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
+  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
   await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), run)));
   return json(200, result);
 }
@@ -78,7 +79,7 @@ async function issueView(issueKey) {
   }));
   return { issueKey, mode, runs: runs.sort((a, b) => b.at.localeCompare(a.at)) };
 }
-const publicView = (view) => ({ ...view, runs: view.runs.map(({ acks, ts, ...run }) => run) });
+const publicView = (view) => ({ ...view, runs: view.runs.map(({ acks, ...run }) => run) });
 
 const resolver = new Resolver();
 const issueKeyOf = (context) => context?.extension?.issue?.key;
@@ -104,7 +105,7 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
   try { await kvs.set(ackKey(run.runId, target.id), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
   // The issue's own history keeps it too, outside app storage.
-  const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)}: ${reason}`;
+  const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
   try { await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
   return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
@@ -143,8 +144,8 @@ admin.define('saveMode', adminOnly(async ({ payload }) => {
   return { mode: payload.mode, savedBy: who.displayName };
 }));
 admin.define('newSecret', adminOnly(async ({ payload }) => {
-  const repo = String(payload?.repo ?? '').trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { error: 'Give the repo as owner/name, like acme/payments.' };
+  const repo = normalRepo(payload?.repo);
+  if (!repo) return { error: 'Give the repo as owner/name, like acme/payments.' };
   const secret = randomBytes(32).toString('hex');
   await kvs.setSecret(secretKey(repo), secret);
   const who = await me();

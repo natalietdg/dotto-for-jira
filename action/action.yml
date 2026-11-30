@@ -8,21 +8,18 @@ inputs:
     description: This repo's CI secret from Dotto settings, stored as a repository secret.
     required: true
   base:
-    description: The commit to compare against. Defaults to the PR's base, or the previous commit on a push.
+    description: The commit to compare against. Defaults to the PR's base, or the merge queue's base.
     required: false
-    default: ${{ github.event.pull_request.base.sha || github.event.before }}
-  dotto:
-    description: The Dotto package to run, pinned to an exact version.
-    required: false
-    default: '@natalietdg/dotto@1.1.4'
+    default: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
 runs:
   using: composite
   steps:
     # Inputs reach the shell as environment variables, never pasted into the script.
+    # The scanner is pinned here, not an input, so a workflow can't swap in a scanner that finds nothing.
     - name: Scan for breaking contract changes
       shell: bash
       env:
-        DOTTO_PKG: ${{ inputs.dotto }}
+        DOTTO_PKG: '@natalietdg/dotto@1.1.4'
         DOTTO_BASE: ${{ inputs.base }}
       run: |
         rm -f drift.json graph.json
@@ -36,4 +33,4 @@ runs:
         DOTTO_URL: ${{ inputs.url }}
         DOTTO_SECRET: ${{ inputs.secret }}
         DOTTO_BASE: ${{ inputs.base }}
-      run: node "$GITHUB_ACTION_PATH/post.mjs"
+      run: node "$GITHUB_ACTION_PATH/run.mjs"

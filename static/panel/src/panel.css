@@ -17,7 +17,7 @@ body { margin: 0; padding: 12px; background: var(--bg); color: var(--fg); font: 
 main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; max-width: 760px; }
 code { font: 12px/18px var(--mono); background: var(--code-bg); padding: 1px 4px; border-radius: 3px; }
 code.wrap { overflow-wrap: anywhere; display: inline-block; max-width: 100%; }
-pre { font: 12px/18px var(--mono); background: var(--code-bg); padding: 10px; border-radius: 4px; overflow-x: auto; margin: 6px 0 0; }
+pre { font: 12px/18px var(--mono); background: var(--code-bg); padding: 10px; border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; }
 .note { color: var(--faint); font-size: 12px; line-height: 16px; margin: 0; }
 .note.error { color: var(--fail); }
 .note:empty { display: none; }
@@ -66,6 +66,8 @@ main > button { justify-self: start; }
 .steps { margin: 0; padding-left: 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .steps li { min-width: 0; }
 .steps li > button { margin-left: 4px; }
+button.copy { padding: 2px 8px; font-size: 12px; line-height: 16px; vertical-align: baseline; }
+.secret > button.copy { justify-self: start; }
 .secret { margin-top: 6px; display: grid; gap: 4px; }
 .done-line { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 32px); margin: 0; padding: 8px 14px; border-left: 3px solid var(--ok); background: var(--ok-bg); color: var(--ok); font: 600 13px/18px var(--ui); border-radius: 3px; box-shadow: 0 4px 16px rgba(9, 30, 66, 0.18); cursor: pointer; }
 @media (max-width: 420px) { .ack-form { grid-template-columns: 1fr; } }

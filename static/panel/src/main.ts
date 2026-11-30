@@ -3,8 +3,10 @@
 import './panel.css';
 // @ts-ignore: plain JS shared with the Forge function
 import { evidenceCsv } from '../../../src/csv.js';
+// @ts-ignore: plain JS shared with the Forge function
+import { EXCEPTION_EXAMPLE, WORKFLOW, normalRepo } from '../../../src/setup.js';
 
-type Ack = { by?: string; byId?: string; at?: string; reason: string; inRepo?: boolean };
+type Ack = { by?: string; byId?: string; at?: string; sha?: string; reason: string; inRepo?: boolean };
 type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; acknowledged: Ack | null };
 type Run = { runId: string; repo: string; sha: string; pr: number | null; branch: string; issueKeys: string[]; at: string; status: 'pass' | 'warn' | 'fail'; breaks: Break[] };
 type IssueView = { issueKey: string; mode: 'block' | 'warn'; runs: Run[]; canAcknowledge: boolean; error?: string };
@@ -24,7 +26,7 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' 
 const DEMO_ISSUE: IssueView = { issueKey: 'KAN-13', mode: 'block', canAcknowledge: true, runs: [{
   runId: 'r1', repo: 'acme/payments', sha: 'b41a5b5', pr: 42, branch: 'KAN-13-nullable-price', issueKeys: ['KAN-13'], at: '2026-11-29T06:05:00.000Z', status: 'fail', breaks: [
     { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], acknowledged: null },
-    { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', byId: 'mei', at: '2026-11-29T06:20:00.000Z', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
+    { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', byId: 'mei', at: '2026-11-29T06:20:00.000Z', sha: 'b41a5b5', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
   ] }] };
 const DEMO_SETTINGS: Settings = { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', repos: [{ repo: 'acme/payments', createdBy: 'Dana Ong', createdAt: '2026-11-28T09:05:00.000Z' }], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
 
@@ -37,7 +39,7 @@ function demoCall(name: string, payload: any): unknown {
   if (name === 'issueGates') return demo === 'empty' ? { ...DEMO_ISSUE, runs: [] } : DEMO_ISSUE;
   if (name === 'acknowledge') {
     if (!String(payload?.reason ?? '').trim()) return { error: 'Say in one line why this break is fine to ship.' };
-    for (const r of DEMO_ISSUE.runs) for (const b of r.breaks) if (r.runId === payload.runId && b.id === payload.breakId) b.acknowledged = { by: 'Wei Jie', byId: 'weijie', at: new Date().toISOString(), reason: payload.reason.trim() };
+    for (const r of DEMO_ISSUE.runs) for (const b of r.breaks) if (r.runId === payload.runId && b.id === payload.breakId) b.acknowledged = { by: 'Wei Jie', byId: 'weijie', at: new Date().toISOString(), sha: r.sha, reason: payload.reason.trim() };
     for (const r of DEMO_ISSUE.runs) r.status = r.breaks.every((b) => b.acknowledged) ? 'pass' : 'fail';
     return DEMO_ISSUE;
   }
@@ -45,8 +47,8 @@ function demoCall(name: string, payload: any): unknown {
   if (name === 'settings') return DEMO_SETTINGS;
   if (name === 'saveMode') { DEMO_SETTINGS.mode = payload.mode; DEMO_SETTINGS.savedBy = 'Dana Ong'; DEMO_SETTINGS.savedAt = new Date().toISOString(); return { mode: payload.mode, savedBy: 'Dana Ong' }; }
   if (name === 'newSecret') {
-    const repo = String(payload?.repo ?? '').trim();
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return { error: 'Give the repo as owner/name, like acme/payments.' };
+    const repo = normalRepo(payload?.repo);
+    if (!repo) return { error: 'Give the repo as owner/name, like acme/payments.' };
     DEMO_SETTINGS.repos = [...DEMO_SETTINGS.repos.filter((r) => r.repo !== repo), { repo, createdBy: 'Dana Ong', createdAt: new Date().toISOString() }];
     return { repo, secret: '3f9c…demo-secret-shown-once…a71e', url: DEMO_SETTINGS.url };
   }
@@ -61,6 +63,20 @@ function say(text: string, link?: { href: string; label: string }): void {
   line.addEventListener('click', () => line.remove());
   document.body.append(line);
   setTimeout(() => line.remove(), 4000);
+}
+// Clipboard API first; Jira's iframe may block it, so fall back to selecting a hidden field and copying.
+async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* try the fallback */ }
+  const field = el('textarea'); field.value = text; field.setAttribute('readonly', ''); field.style.position = 'fixed'; field.style.opacity = '0';
+  document.body.append(field); field.select();
+  const copied = document.execCommand('copy'); // deprecated, but the only copy left when the Clipboard API is blocked
+  field.remove();
+  return copied;
+}
+function copyButton(text: string, what: string): HTMLButtonElement {
+  const button = el('button', 'copy', 'Copy'); button.type = 'button'; button.setAttribute('aria-label', `Copy ${what}`);
+  button.addEventListener('click', async () => say((await copyText(text)) ? `Copied ${what}` : `Couldn't copy · select the ${what} and copy it`));
+  return button;
 }
 function download(name: string, text: string): void {
   const a = el('a'); a.href = URL.createObjectURL(new Blob([`﻿${text}`], { type: 'text/csv;charset=utf-8' })); a.download = name; a.click();
@@ -146,7 +162,7 @@ function settingsPage(s: Settings): void {
   const mode = el('fieldset', 'modes');
   mode.append(el('legend', undefined, 'When a PR has a breaking contract change'));
   const options: [Settings['mode'], string, string][] = [
-    ['block', 'Block', 'The PR check fails until someone acknowledges each change on its Jira issue. Make the check required in GitHub branch protection.'],
+    ['block', 'Block', 'The PR check fails until someone acknowledges each change on its Jira issue. It only blocks a merge once it is a required status check in GitHub.'],
     ['warn', 'Warn', 'The PR check passes and lists the changes. Good for a first install or a pre-1.0 API.'],
   ];
   for (const [value, label, help] of options) {
@@ -168,7 +184,7 @@ function settingsPage(s: Settings): void {
 
   app.append(el('h2', undefined, 'Connect a GitHub repo'));
   const steps = el('ol', 'steps');
-  const urlRow = el('li'); urlRow.append(document.createTextNode('Add a repository secret DOTTO_URL: '), el('code', 'wrap', s.url));
+  const urlRow = el('li'); urlRow.append(document.createTextNode('Add a repository secret DOTTO_URL: '), el('code', 'wrap', s.url), copyButton(s.url, 'URL'));
   const secretRow = el('li');
   secretRow.append(document.createTextNode('Make this repo\'s secret and add it as DOTTO_SECRET. Each repo gets its own, so a repo can only report as itself.'));
   const form = el('form', 'repo-form');
@@ -182,35 +198,24 @@ function settingsPage(s: Settings): void {
   let pending = '';
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const repo = repoInput.value.trim();
+    const repo = normalRepo(repoInput.value); // the same name the server keeps, so a URL or other casing still hits the guard
+    if (!repo) { out.replaceChildren(el('p', 'note error', 'Give the repo as owner/name, like acme/payments.')); return; }
     if (s.repos.some((r) => r.repo === repo) && pending !== repo) { pending = repo; out.replaceChildren(el('p', 'note', `${repo} already has a secret. Press again to replace it: the old one stops working now.`)); return; }
     const res = await call<{ repo?: string; secret?: string; error?: string }>('newSecret', { repo });
     pending = '';
     if (res.error) { out.replaceChildren(el('p', 'note error', res.error)); return; }
     s.repos = [...s.repos.filter((r) => r.repo !== res.repo), { repo: res.repo!, createdBy: 'you', createdAt: new Date().toISOString() }].sort((a, z) => a.repo.localeCompare(z.repo));
     drawRepos();
-    out.replaceChildren(el('code', 'wrap', res.secret!), el('p', 'note', `Shown once. Add it to ${res.repo} as the repository secret DOTTO_SECRET now.`));
+    out.replaceChildren(el('code', 'wrap', res.secret!), copyButton(res.secret!, 'secret'), el('p', 'note', `Shown once. Add it to ${res.repo} as the repository secret DOTTO_SECRET now.`));
     say(`Secret made for ${res.repo} · copy it now`);
   });
   secretRow.append(form, out, list);
-  const workflow = el('li'); workflow.append(document.createTextNode('Add the check to .github/workflows/dotto.yml, then make it required in branch protection:'), el('pre', undefined, WORKFLOW));
-  steps.append(urlRow, secretRow, workflow);
-  app.append(steps, el('p', 'note', 'Only field names, types, dependent type names, issue keys, the repo, commit and PR number are sent. Never file paths or code. Pull requests from forks are skipped: GitHub gives them no secrets.'));
+  const workflow = el('li'); workflow.append(document.createTextNode('Add the check to .github/workflows/dotto.yml:'), el('pre', undefined, WORKFLOW));
+  const required = el('li'); required.append(document.createTextNode('Make the dotto check a required status check in branch protection or a ruleset. A PR can edit its own workflow, so protect .github/ with CODEOWNERS review, or run Dotto as an organization required workflow.'));
+  const exceptions = el('li'); exceptions.append(document.createTextNode('Optional: approve planned changes in .dotto/exceptions.json. Each entry matches one exact change (schema, field, kind and to; from is optional), and only the file on the base branch counts:'), el('pre', undefined, EXCEPTION_EXAMPLE));
+  steps.append(urlRow, secretRow, workflow, required, exceptions);
+  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time and PR number, and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks are skipped: GitHub gives them no secrets.'));
 }
-const WORKFLOW = `on:
-  pull_request:
-  push:
-    branches: [main]
-jobs:
-  dotto:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: natalietdg/dotto-for-jira/action@v1
-        with:
-          url: \${{ secrets.DOTTO_URL }}
-          secret: \${{ secrets.DOTTO_SECRET }}`;
 
 async function start(): Promise<void> {
   let surface = demo === 'admin' ? 'admin' : 'issue';

@@ -1,6 +1,6 @@
 // The CI half: Dotto's breaking changes for this PR, signed and sent to Jira; the reply decides the check.
 // Needs drift.json and graph.json written by this run's `dotto crawl` and `dotto scan`, and DOTTO_SCAN_EXIT from scan.
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -31,27 +31,52 @@ export function dependentsOf(nodeId, edges, depth = 3) {
 }
 
 const asText = (v) => (v && typeof v === 'object' ? v.type ?? '' : String(v ?? ''));
+// The changed type's file and name, hashed: tells apart same-named types without sending the path.
+export const nodeHash = (nodeId) => createHash('sha256').update(String(nodeId ?? '')).digest('hex').slice(0, 16);
+// An exceptions entry approves one exact change: schema, field, kind and new type must match; `from` narrows it if given.
+const approves = (x, b) => x && x.schema === b.schema && (x.field ?? '') === b.field && Boolean(x.kind) && x.kind === b.kind
+  && (x.to ?? '') === b.to && (x.from === undefined || x.from === b.from);
 // Breaking changes only, as names and types. A removed type is one break. `exceptions` come from the PR's base,
-// so a PR can't approve its own break; an entry names the schema and field it covers.
+// so a PR can't approve its own break.
 export function breaksFrom(drift, graph, exceptions = []) {
-  const approved = (b) => exceptions.find((x) => x.schema === b.schema && (x.field ?? '') === b.field && (!x.kind || x.kind === b.kind));
-  const withRepoOk = (b) => { const ok = approved(b); return ok ? { ...b, inRepo: ok.reason || 'listed in .dotto/exceptions.json' } : b; };
+  const withRepoOk = (b) => { const ok = exceptions.find((x) => approves(x, b)); return ok ? { ...b, inRepo: ok.reason || 'listed in .dotto/exceptions.json' } : b; };
   return (drift.diffs ?? []).filter((d) => d.breaking).flatMap((d) => {
     const affects = dependentsOf(d.nodeId, graph.edges ?? {});
-    if (d.changeType === 'removed' || !(d.changes ?? []).length) return [withRepoOk({ schema: d.name, field: '', kind: 'type_removed', from: d.name, to: '', affects })];
-    return d.changes.filter((c) => c.breaking).map((c) => withRepoOk({ schema: d.name, field: c.path ?? '', kind: c.type, from: asText(c.oldValue), to: asText(c.newValue), affects }));
+    const node = nodeHash(d.nodeId);
+    if (d.changeType === 'removed' || !(d.changes ?? []).length) return [withRepoOk({ schema: d.name, field: '', kind: 'type_removed', from: d.name, to: '', node, affects })];
+    return d.changes.filter((c) => c.breaking).map((c) => withRepoOk({ schema: d.name, field: c.path ?? '', kind: c.type, from: asText(c.oldValue), to: asText(c.newValue), node, affects }));
   });
+}
+
+// .dotto/exceptions.json as it is at the base: none is fine, an unreadable one is warned about and counts as none.
+export function exceptionsAt(base) {
+  const path = '.dotto/exceptions.json';
+  if (!git('ls-tree', '--name-only', base, '--', path)) return [];
+  let list;
+  try { list = JSON.parse(git('show', `${base}:${path}`)); } catch { console.log(`::warning::Dotto · ${path} at ${base.slice(0, 12)} is not valid JSON, so no exceptions apply.`); return []; }
+  if (!Array.isArray(list)) { console.log(`::warning::Dotto · ${path} at ${base.slice(0, 12)} is not a list, so no exceptions apply.`); return []; }
+  return list;
+}
+
+// A merge queue run checks ref gh-readonly-queue/<base>/pr-<number>-<sha>: the PR it belongs to, so its acknowledgements count.
+const QUEUE_REF = /^gh-readonly-queue\/.+\/pr-(\d+)-[0-9a-f]+$/;
+export function prOfRun(event, refName) {
+  if (event.pull_request?.number) return event.pull_request.number;
+  const queued = event.merge_group ? QUEUE_REF.exec(refName ?? '') : null;
+  return queued ? Number(queued[1]) : null;
 }
 
 export const signed = (body, secret, ts = Math.floor(Date.now() / 1000)) => ({ 'x-dotto-timestamp': String(ts), 'x-dotto-signature': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` });
 const fail = (message) => { console.log(`::error::Dotto · ${message}`); process.exit(1); };
 
-async function main() {
+// Run by run.mjs, which always calls it: no check on how node was started (spaces, symlinks, Windows paths).
+export async function main() {
   const env = process.env;
   const event = readJson(env.GITHUB_EVENT_PATH || '', {});
   const fork = Boolean(event.pull_request?.head?.repo?.fork);
   if (!env.DOTTO_URL || !env.DOTTO_SECRET) {
-    if (fork) { console.log('::notice::Dotto · skipped: GitHub gives no secrets to pull requests from forks. Run it on the merge to main.'); process.exit(0); }
+    if (fork) { console.log('::notice::Dotto · skipped: GitHub gives no secrets to pull requests from forks. A merge queue run (merge_group) checks it before merge.'); process.exit(0); }
+    if (env.GITHUB_ACTOR === 'dependabot[bot]') { console.log('::notice::Dotto · skipped: GitHub gives Dependabot pull requests no Actions secrets. Add DOTTO_URL and DOTTO_SECRET as Dependabot secrets to check them.'); process.exit(0); }
     fail('Set DOTTO_URL and DOTTO_SECRET from Jira → Apps → Dotto settings.');
   }
   const base = env.DOTTO_BASE;
@@ -62,13 +87,15 @@ async function main() {
   if (!drift || drift.headCommit !== head) fail('dotto scan wrote no result for this commit, so nothing was checked.'); // a crashed or stale scan never passes
   let subjects;
   try { subjects = git('log', '--format=%s', `${base}..HEAD`).split('\n'); } catch { fail(`Base ${base.slice(0, 12)} is not in this clone. Use actions/checkout with fetch-depth: 0.`); }
-  let exceptions = [];
-  try { exceptions = JSON.parse(git('show', `${base}:.dotto/exceptions.json`)); } catch { /* no exceptions file at the base */ }
+  const exceptions = exceptionsAt(base);
   const branch = env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || git('rev-parse', '--abbrev-ref', 'HEAD');
+  const pr = prOfRun(event, env.GITHUB_REF_NAME);
+  const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions);
   const body = JSON.stringify({
-    repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, pr: event.pull_request?.number ?? null, branch,
-    issueKeys: issueKeysFrom(branch, subjects),
-    breaks: breaksFrom(drift, readJson('graph.json', { edges: {} }), Array.isArray(exceptions) ? exceptions : []),
+    repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, committedAt: git('show', '-s', '--format=%cI', 'HEAD'), pr, branch,
+    issueKeys: issueKeysFrom(event.merge_group ? '' : branch, subjects), // a queue ref's "pr-42" is not an issue key
+    total: breaks.length, // Jira refuses a report it would have to cut, rather than pass on part of it
+    breaks,
   });
   const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body });
   const reply = await res.json().catch(() => ({ status: 'error', message: `Jira answered ${res.status}` }));
@@ -76,5 +103,3 @@ async function main() {
   console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${reply.message}`);
   process.exit(reply.status === 'fail' || reply.status === 'error' ? 1 : 0); // an error fails too: a check that can't ask Jira never passes
 }
-
-if (import.meta.url === `file://${process.argv[1]}`) await main();

@@ -2,9 +2,46 @@
 
 A PR that breaks an API contract fails its GitHub check until someone acknowledges each break on the Jira issue it names. The issue keeps who acknowledged what, when and why.
 
-- **CI:** `action/` runs Dotto (`dotto crawl`, `dotto scan`), keeps breaking changes only, signs them (HMAC-SHA256, 5-minute window) and posts them to the app's web trigger. Issue keys come from the branch name and commit subjects only.
+- **CI:** `action/` runs Dotto (`dotto crawl`, `dotto scan`, pinned inside the Action), keeps breaking changes only, signs them (HMAC-SHA256, 5-minute window) and posts them to the app's web trigger. Issue keys come from the branch name and commit subjects only.
 - **Jira:** the issue panel lists each break (`OrderDto.price · number → number | null · could affect CheckoutRequest`) with Acknowledge and a one-line reason. An acknowledgement covers that named change only; a new break asks again.
-- **Block or Warn:** a Jira admin picks in Dotto settings. Block fails the check until every break is acknowledged; Warn passes and lists them. A change listed in the repo's `.dotto/exceptions.json` counts as approved in the repo.
-- **Sent to Jira:** field names, types, dependent type names, issue keys, repo, commit and PR number. Never file paths or code.
+- **Block or Warn:** a Jira admin picks in Dotto settings. Block fails the check until every break is acknowledged; Warn passes and lists them.
+- **Sent to Jira:** field names, type text (like `number | null`), dependent type names, issue keys, the branch name, repo, commit, commit time and PR number, and a hash of each changed type's file and name. Never file paths or code.
 
-`npm run check` runs the panel typecheck, the unit tests (including the Action end to end against the real handler) and the panel build. `static/panel/dist/index.html?demo`, `?demo=admin` and `?demo=empty` show the panel with sample data.
+## Connect a repo
+
+1. In Jira → Apps → Dotto settings, copy the URL into the repository secret `DOTTO_URL`, and make the repo's secret for `DOTTO_SECRET`.
+2. Add `.github/workflows/dotto.yml`:
+
+```yaml
+on:
+  pull_request:
+  merge_group:
+jobs:
+  dotto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: natalietdg/dotto-for-jira/action@v1
+        with:
+          url: ${{ secrets.DOTTO_URL }}
+          secret: ${{ secrets.DOTTO_SECRET }}
+```
+
+3. Make `dotto` a **required status check** (branch protection or a ruleset). Block only blocks a merge once the check is required.
+4. A PR can edit its own workflow, and so turn the check off. Protect `.github/` with a `CODEOWNERS` entry and required code-owner review, or run Dotto as an organization required workflow.
+
+There is no `push:` trigger on purpose: a push run has no PR, so it never sees the PR's acknowledgements and would turn main red after an acknowledged merge. Pull requests from forks, and Dependabot PRs without Dependabot secrets, are skipped with a notice because GitHub gives them no secrets.
+
+## Approve a planned change in the repo
+
+`.dotto/exceptions.json` on the base branch lists changes that count as approved. A PR's own copy never counts, so a PR can't approve its own break. Each entry matches one exact change: `schema`, `field` (empty for a whole type), `kind` and `to` must all match; `from` is optional.
+
+```json
+[{ "schema": "OrderDto", "field": "price", "kind": "field_type_changed",
+   "from": "number", "to": "number | null", "reason": "Clients handle null since 2.3" }]
+```
+
+## Tests
+
+`npm run check` runs the panel typecheck, the unit tests and the panel build. The unit tests include the Action's `post.mjs` run as a real process in a throwaway git repo, posting to the real web trigger handler on a fake Forge runtime with sample Dotto output. They don't run GitHub Actions, the Dotto scanner or a live Jira site. `static/panel/dist/index.html?demo`, `?demo=admin` and `?demo=empty` show the panel with sample data.
