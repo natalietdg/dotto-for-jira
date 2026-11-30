@@ -62,7 +62,7 @@ function say(text: string, link?: { href: string; label: string }): void {
   line.setAttribute('role', 'status');
   line.addEventListener('click', () => line.remove());
   document.body.append(line);
-  setTimeout(() => line.remove(), 4000);
+  if (!link) setTimeout(() => line.remove(), 4000); // a line with a link stays until tapped
 }
 // Clipboard API first; Jira's iframe may block it, so fall back to selecting a hidden field and copying.
 async function copyText(text: string): Promise<boolean> {
@@ -100,7 +100,7 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
   head.append(el('span', `lozenge ${b.acknowledged ? 'lz-ok' : 'lz-open'}`, b.acknowledged ? (b.acknowledged.inRepo ? 'In the repo' : 'Acknowledged') : 'Not acknowledged'));
   row.append(head);
   const change = el('p', 'change');
-  if (b.from && b.to) { change.append(el('code', 'from', b.from), document.createTextNode(' → '), el('code', 'to', b.to)); } else change.textContent = b.kind.replace(/_/g, ' ') + (b.from ? ` (was ${b.from})` : '');
+  if (b.from && b.to) { change.append(el('code', 'from', b.from), document.createTextNode(' → '), el('code', 'to', b.to)); } else change.textContent = b.kind.replace(/_/g, ' ') + (b.from ? ` (was ${b.from})` : b.to ? ` (${b.to})` : '');
   row.append(change);
   if (b.affects.length) { const a = el('p', 'affects'); a.append(el('span', 'label', 'Could affect'), document.createTextNode(` ${b.affects.join(', ')}`)); row.append(a); }
   if (b.acknowledged) {
@@ -210,7 +210,7 @@ function settingsPage(s: Settings): void {
     say(`Secret made for ${res.repo} · copy it now`);
   });
   secretRow.append(form, out, list);
-  const workflow = el('li'); workflow.append(document.createTextNode('Add the check to .github/workflows/dotto.yml:'), el('pre', undefined, WORKFLOW));
+  const workflow = el('li'); workflow.append(document.createTextNode('Add the check to .github/workflows/dotto.yml:'), el('pre', undefined, WORKFLOW), copyButton(WORKFLOW, 'workflow'));
   const required = el('li'); required.append(document.createTextNode('Make the dotto check a required status check in branch protection or a ruleset. A PR can edit its own workflow, so protect .github/ with CODEOWNERS review, or run Dotto as an organization required workflow.'));
   const exceptions = el('li'); exceptions.append(document.createTextNode('Optional: approve planned changes in .dotto/exceptions.json. Each entry matches one exact change (schema, field, kind and to; from is optional), and only the file on the base branch counts:'), el('pre', undefined, EXCEPTION_EXAMPLE));
   steps.append(urlRow, secretRow, workflow, required, exceptions);

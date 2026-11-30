@@ -42,6 +42,13 @@ async function canonicalIssueKeys(keys) {
   return [...new Set(found.filter(Boolean))];
 }
 
+const MAX_RUN_BYTES = 200 * 1024;
+const sizeOf = (v) => Buffer.byteLength(JSON.stringify(v));
+function fitRun(run) {
+  if (sizeOf(run) <= MAX_RUN_BYTES) return run;
+  const cut = { ...run, breaks: run.breaks.map((b) => (b.affects.length > 5 ? { ...b, affects: [...b.affects.slice(0, 5), `+${b.affects.length - 5} more`] } : b)) };
+  return sizeOf(cut) <= MAX_RUN_BYTES ? cut : null;
+}
 // The web trigger CI calls on every run, re-runs included: it always answers from the acknowledgements as they are now.
 export async function report(request) {
   const body = typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {});
@@ -56,7 +63,10 @@ export async function report(request) {
   if (stored.some((s) => s && Date.parse(s.committedAt) > Date.parse(r.committedAt))) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
   const result = evaluate(r, { acks, mode, knownIssueKeys: issueKeys });
   const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
-  await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), run)));
+  // Forge keeps up to 240 KiB per value: long "could affect" lists are cut to a few names plus a count before that.
+  const fitted = fitRun(run);
+  if (!fitted) return json(400, { status: 'error', message: `This PR's ${run.breaks.length} breaking changes are too large to record. Split it, or list planned changes in .dotto/exceptions.json.` });
+  await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), fitted)));
   return json(200, result);
 }
 
@@ -101,12 +111,16 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const target = run?.breaks.find((b) => b.id === payload?.breakId);
   if (!target) return { error: 'That break is no longer in the latest run of this PR.' };
   if (target.acknowledged) return { error: 'Already acknowledged.' };
+  // The PR author picks the issue keys, so one editable issue is not enough: the acknowledgement counts on all of them.
+  const notEditable = (await Promise.all(run.issueKeys.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
+  if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();
   const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
   try { await kvs.set(ackKey(run.runId, target.id), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
   // The issue's own history keeps it too, outside app storage.
   const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
-  try { await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
+  // Every issue the PR names gets the comment, so each one's history shows the sign-off.
+  for (const key of run.issueKeys) try { await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
   return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
 

@@ -85,7 +85,7 @@ export function evaluate(report, { acks = [], mode = 'block', knownIssueKeys = r
   const breaks = report.breaks.map((b) => {
     const id = breakId(report.repo, b);
     const ack = ackOf.get(id);
-    return { id, label: breakLabel(b), ...b, acknowledged: ack ? { by: ack.by, byId: ack.byId, at: ack.at, reason: ack.reason, sha: ack.sha } : b.inRepo ? { inRepo: true, reason: b.inRepo } : null };
+    return { id, label: breakLabel(b), ...b, acknowledged: ack ? { by: ack.by, byId: ack.byId, at: ack.at, reason: ack.reason, sha: ack.sha, on: ack.issueKey } : b.inRepo ? { inRepo: true, reason: b.inRepo } : null };
   });
   const open = breaks.filter((b) => !b.acknowledged);
   const status = !open.length ? 'pass' : mode === 'warn' ? 'warn' : 'fail';

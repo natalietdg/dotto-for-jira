@@ -176,8 +176,8 @@ describe('who acknowledges, and the record', () => {
     const { csv, name } = await panel('evidenceCsv');
     expect(name).toBe('dotto-KAN-13.csv');
     const [head, row] = csv.split('\r\n');
-    expect(head).toBe('issue,repo,pr,commit,break,could affect,acknowledged by,account id,acknowledged at,acknowledged at commit,reason,reported at,in latest run');
-    expect(row).toMatch(/^KAN-13,acme\/payments,42,b41a5b5,OrderDto\.price · number → number \| null,CheckoutService; InvoiceService,Wei Jie,weijie,[^,]+,b41a5b5,/);
+    expect(head).toBe('issue,repo,pr,commit,break,could affect,acknowledged by,account id,acknowledged at,acknowledged at commit,acknowledged on,reason,reported at,in latest run');
+    expect(row).toMatch(/^KAN-13,acme\/payments,42,b41a5b5,OrderDto\.price · number → number \| null,"CheckoutService; InvoiceService",Wei Jie,weijie,[^,]+,b41a5b5,/);
     expect(row).toContain(`"'=HYPERLINK(""x"")"`);
     expect(row.endsWith(',no')).toBe(true);
   });

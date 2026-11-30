@@ -7,9 +7,13 @@ A PR that breaks an API contract fails its GitHub check until someone acknowledg
 - **Block or Warn:** a Jira admin picks in Dotto settings. Block fails the check until every break is acknowledged; Warn passes and lists them.
 - **Sent to Jira:** field names, type text (like `number | null`), dependent type names, issue keys, the branch name, repo, commit, commit time and PR number, and a hash of each changed type's file and name. Never file paths or code.
 
+## Install
+
+Install Dotto for Jira on your site from its install link (a Jira admin approves it).
+
 ## Connect a repo
 
-1. In Jira → Apps → Dotto settings, copy the URL into the repository secret `DOTTO_URL`, and make the repo's secret for `DOTTO_SECRET`.
+1. In Jira, open **Settings (gear) → Apps**, then **Dotto settings** in the left sidebar. Copy the URL, and make this repo's secret. In GitHub, open the repo's **Settings → Secrets and variables → Actions** and add them as `DOTTO_URL` and `DOTTO_SECRET`.
 2. Add `.github/workflows/dotto.yml`:
 
 ```yaml
@@ -31,7 +35,7 @@ jobs:
 3. Make `dotto` a **required status check** (branch protection or a ruleset). Block only blocks a merge once the check is required.
 4. A PR can edit its own workflow, and so turn the check off. Protect `.github/` with a `CODEOWNERS` entry and required code-owner review, or run Dotto as an organization required workflow.
 
-There is no `push:` trigger on purpose: a push run has no PR, so it never sees the PR's acknowledgements and would turn main red after an acknowledged merge. Pull requests from forks, and Dependabot PRs without Dependabot secrets, are skipped with a notice because GitHub gives them no secrets.
+There is no `push:` trigger on purpose: a push run has no PR, so it never sees the PR's acknowledgements and would turn main red after an acknowledged merge. Pull requests from forks, and Dependabot PRs without Dependabot secrets, fail with a note saying why: GitHub gives them no secrets, and a required check must not pass unchecked. A merge queue run checks a fork PR before merge; add the two secrets as Dependabot secrets for Dependabot PRs.
 
 ## Approve a planned change in the repo
 

@@ -139,10 +139,10 @@ describe('the check, end to end', () => {
     expect(res.code).toBe(1);
     expect(res.out).toContain('::error::Dotto · This PR has 201 breaking changes; Dotto checks up to 200');
   });
-  it('a Dependabot PR with no secrets is skipped with a notice; anyone else without secrets fails', async () => {
+  it('a Dependabot PR with no secrets fails with how to fix it; anyone else without secrets fails', async () => {
     const bot = await runAction({ DOTTO_SECRET: '', GITHUB_ACTOR: 'dependabot[bot]' });
-    expect(bot.code).toBe(0);
-    expect(bot.out).toContain('::notice::Dotto · skipped: GitHub gives Dependabot pull requests no Actions secrets');
+    expect(bot.code).toBe(1);
+    expect(bot.out).toContain('::error::Dotto · not checked: GitHub gives Dependabot pull requests no Actions secrets');
     const person = await runAction({ DOTTO_SECRET: '', GITHUB_ACTOR: 'mei' });
     expect(person.code).toBe(1);
     expect(person.out).toContain('::error::Dotto · Set DOTTO_URL and DOTTO_SECRET');
@@ -157,11 +157,11 @@ describe('the check, end to end', () => {
     expect((await runAction({ DOTTO_BASE: '' })).out).toContain('No base commit');
     expect((await runAction({ DOTTO_BASE: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' })).out).toContain('fetch-depth: 0');
   });
-  it('a fork PR with no secrets is skipped, not failed', async () => {
+  it('a fork PR with no secrets fails, so a required check never shows green unchecked', async () => {
     writeFileSync(join(repo, '..', 'fork-event.json'), JSON.stringify({ pull_request: { number: 7, head: { repo: { fork: true } } } }));
     const res = await runAction({ DOTTO_SECRET: '', GITHUB_EVENT_PATH: join(repo, '..', 'fork-event.json') });
-    expect(res.code).toBe(0);
-    expect(res.out).toContain('::notice::Dotto · skipped');
+    expect(res.code).toBe(1);
+    expect(res.out).toContain('::error::Dotto · not checked: GitHub gives no secrets to pull requests from forks');
   });
   it('a wrong secret fails the check instead of passing it', async () => {
     state.secrets[`ci-secret:${repoId('acme/payments')}`] = 'd'.repeat(64);

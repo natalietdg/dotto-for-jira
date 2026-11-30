@@ -2,7 +2,7 @@
 export const state = { plain: {}, secrets: {}, issues: new Set(['KAN-13', 'KAN-14']), moved: {}, comments: [], me: { accountId: 'weijie', displayName: 'Wei Jie' }, canEdit: true, admin: true };
 export function reset() {
   state.plain = {}; state.secrets = {}; state.issues = new Set(['KAN-13', 'KAN-14']); state.moved = {}; state.comments = [];
-  state.me = { accountId: 'weijie', displayName: 'Wei Jie' }; state.canEdit = true; state.admin = true;
+  state.me = { accountId: 'weijie', displayName: 'Wei Jie' }; state.canEdit = true; state.cannotEdit = []; state.admin = true;
 }
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 export const kvs = {
@@ -30,7 +30,8 @@ function jira(path, init) {
   if (comment && init?.method === 'POST') { state.comments.push({ issueKey: comment[1], text: JSON.parse(init.body).body.content[0].content[0].text }); return ok({}); }
   const issue = path.match(/^\/rest\/api\/3\/issue\/([^?/]+)/);
   if (issue) { const key = state.moved[issue[1]] ?? issue[1]; return state.issues.has(key) ? ok({ key }) : notFound; }
-  if (path.startsWith('/rest/api/3/mypermissions')) return ok({ permissions: { EDIT_ISSUES: { havePermission: state.canEdit }, ADMINISTER: { havePermission: state.admin } } });
+  if (path.startsWith('/rest/api/3/mypermissions')) return ok({ permissions: { EDIT_ISSUES: { havePermission: state.canEdit && !(state.cannotEdit ?? []).includes(new URLSearchParams(path.split('?')[1]).get('issueKey')) }, // cannotEdit: issues this viewer can't edit
+     ADMINISTER: { havePermission: state.admin } } });
   if (path === '/rest/api/3/myself') return ok(state.me);
   return notFound;
 }

@@ -39,7 +39,7 @@ const approves = (x, b) => x && x.schema === b.schema && (x.field ?? '') === b.f
 // Breaking changes only, as names and types. A removed type is one break. `exceptions` come from the PR's base,
 // so a PR can't approve its own break.
 export function breaksFrom(drift, graph, exceptions = []) {
-  const withRepoOk = (b) => { const ok = exceptions.find((x) => approves(x, b)); return ok ? { ...b, inRepo: ok.reason || 'listed in .dotto/exceptions.json' } : b; };
+  const withRepoOk = (b) => { const ok = exceptions.find((x) => approves(x, b)); return ok ? { ...b, inRepo: String(ok.reason ?? '').trim() || 'listed in .dotto/exceptions.json' } : b; };
   return (drift.diffs ?? []).filter((d) => d.breaking).flatMap((d) => {
     const affects = dependentsOf(d.nodeId, graph.edges ?? {});
     const node = nodeHash(d.nodeId);
@@ -75,12 +75,13 @@ export async function main() {
   const event = readJson(env.GITHUB_EVENT_PATH || '', {});
   const fork = Boolean(event.pull_request?.head?.repo?.fork);
   if (!env.DOTTO_URL || !env.DOTTO_SECRET) {
-    if (fork) { console.log('::notice::Dotto · skipped: GitHub gives no secrets to pull requests from forks. A merge queue run (merge_group) checks it before merge.'); process.exit(0); }
-    if (env.GITHUB_ACTOR === 'dependabot[bot]') { console.log('::notice::Dotto · skipped: GitHub gives Dependabot pull requests no Actions secrets. Add DOTTO_URL and DOTTO_SECRET as Dependabot secrets to check them.'); process.exit(0); }
-    fail('Set DOTTO_URL and DOTTO_SECRET from Jira → Apps → Dotto settings.');
+    // Fails rather than passes: a required check that checked nothing must not show green.
+    if (fork) fail('not checked: GitHub gives no secrets to pull requests from forks. A merge queue run (merge_group) checks it, or a maintainer pushes the branch to this repo.');
+    if (env.GITHUB_ACTOR === 'dependabot[bot]') fail('not checked: GitHub gives Dependabot pull requests no Actions secrets. Add DOTTO_URL and DOTTO_SECRET as Dependabot secrets.');
+    fail('Set DOTTO_URL and DOTTO_SECRET from Jira Settings → Apps → Dotto settings.');
   }
   const base = env.DOTTO_BASE;
-  if (!base || /^0+$/.test(base)) fail('No base commit to compare against. On push events this is the previous commit; the first push of a branch has none.');
+  if (!base || /^0+$/.test(base)) fail('No base commit to compare against. Run on pull_request or merge_group, or pass `base`.');
   if (env.DOTTO_SCAN_EXIT === '2') fail('dotto scan failed (see its output above), so nothing was checked.');
   const head = git('rev-parse', 'HEAD');
   const drift = readJson('drift.json', null);
@@ -100,6 +101,8 @@ export async function main() {
   const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body });
   const reply = await res.json().catch(() => ({ status: 'error', message: `Jira answered ${res.status}` }));
   for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
+  const open = (reply.breaks ?? []).filter((b) => !b.acknowledged);
+  if (open.length) console.log(`To approve a planned change, add to .dotto/exceptions.json on the base branch:\n${JSON.stringify(open.map((b) => ({ schema: b.schema, field: b.field, kind: b.kind, to: b.to, reason: '…' })), null, 2)}`);
   console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${reply.message}`);
   process.exit(reply.status === 'fail' || reply.status === 'error' ? 1 : 0); // an error fails too: a check that can't ask Jira never passes
 }
