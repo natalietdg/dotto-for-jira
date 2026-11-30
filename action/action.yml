@@ -2,7 +2,7 @@ name: Dotto contract check
 description: Fails the PR while a breaking contract change has not been acknowledged on its Jira issue.
 inputs:
   url:
-    description: The web trigger URL from Jira → Apps → Dotto settings.
+    description: The web trigger URL from Jira Settings → Apps → Dotto settings.
     required: true
   secret:
     description: This repo's CI secret from Dotto settings, stored as a repository secret.

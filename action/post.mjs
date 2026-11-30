@@ -76,7 +76,7 @@ export async function main() {
   const fork = Boolean(event.pull_request?.head?.repo?.fork);
   if (!env.DOTTO_URL || !env.DOTTO_SECRET) {
     // Fails rather than passes: a required check that checked nothing must not show green.
-    if (fork) fail('not checked: GitHub gives no secrets to pull requests from forks. A merge queue run (merge_group) checks it, or a maintainer pushes the branch to this repo.');
+    if (fork) fail('not checked: GitHub gives no secrets to pull requests from forks. A maintainer pushes the branch to this repo and opens the PR from there to check it.');
     if (env.GITHUB_ACTOR === 'dependabot[bot]') fail('not checked: GitHub gives Dependabot pull requests no Actions secrets. Add DOTTO_URL and DOTTO_SECRET as Dependabot secrets.');
     fail('Set DOTTO_URL and DOTTO_SECRET from Jira Settings → Apps → Dotto settings.');
   }
