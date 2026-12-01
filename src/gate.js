@@ -10,6 +10,7 @@ const NODE = /^[0-9a-f]{16}$/;
 const MAX_BREAKS = 200;
 const MAX_AFFECTS = 50;
 const MAX_AGENTS = 5;
+const BIDI = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g; // a right-to-left override could make one name read as another
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 // The parts that name a break, and how long each may be: a longer one is refused, never cut, so two changes can't share a name.
 const NAME_LIMITS = { schema: 120, field: 200, kind: 60, from: 200, to: 200 };
@@ -70,15 +71,16 @@ export function parseReport(raw) {
     affects: [...new Set((Array.isArray(b?.affects) ? b.affects : []).map((a) => text(a, 120)).filter(Boolean))].slice(0, MAX_AFFECTS),
     inRepo: text(b?.inRepo, 300) || null, // the reason from .dotto/exceptions.json at the PR's base
     // Agents named in trailers of commits that changed the type's file: self-reported, shown as such, never part of breakId.
-    agents: [...new Set((Array.isArray(b?.agents) ? b.agents : []).map((a) => text(a, 60).trim()).filter(Boolean))].slice(0, MAX_AGENTS),
+    agents: [...new Set((Array.isArray(b?.agents) ? b.agents : []).map((a) => text(a, 60).replace(BIDI, '').trim()).filter(Boolean))].slice(0, MAX_AGENTS),
     agentCommit: SHA.test(b?.agentCommit) ? b.agentCommit : '',
   })).filter((b) => b.schema && b.kind);
   const pr = Number.isInteger(r.pr) && r.pr > 0 ? r.pr : null;
   const branch = text(r.branch, 200);
   if (!pr && !branch) return { error: 'Send the PR number or the branch name.' };
   const runOrder = Number.isSafeInteger(r.runOrder) && r.runOrder > 0 ? r.runOrder : null;
-  const queue = r.queue === true || QUEUE_BRANCH.test(branch);
-  return { report: { repo, sha, committedAt, runOrder, queue, pr, branch, issueKeys, breaks } };
+  // The branch name only marks a queue run for Actions older than 2.11, which send no runOrder: a PR branch can be named anything.
+  const queue = r.queue === true || (!runOrder && QUEUE_BRANCH.test(branch));
+  return { report: { repo, sha, committedAt, runOrder, queue, trailersRead: r.trailersRead === true, pr, branch, issueKeys, breaks } };
 }
 
 // One break, named the same on every run of its PR: the same change keeps its acknowledgement, a different one asks again.

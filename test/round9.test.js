@@ -18,7 +18,7 @@ const { agentsInMessage, agentsByFile, breaksFrom } = await import('../action/po
 describe('agent names in a commit message', () => {
   it('keeps known agents from Co-Authored-By by short name, and Assisted-by / Generated-by as written', () => {
     expect(agentsInMessage('Fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>')).toEqual(['Claude']);
-    expect(agentsInMessage('Fix\n\nco-authored-by: Copilot <x@github.com>\nCo-authored-by: Mei Tan <mei@acme.com>')).toEqual(['Copilot']);
+    expect(agentsInMessage('co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>\nCo-authored-by: Mei Tan <mei@acme.com>')).toEqual(['Copilot']);
     expect(agentsInMessage('Fix\n\nAssisted-by: AcmeBot 2\nGenerated-by: in-house agent')).toEqual(['AcmeBot 2', 'in-house agent']);
     expect(agentsInMessage('Fix: the claude config\n\nNo trailers here')).toEqual([]);
   });
@@ -71,7 +71,7 @@ describe('agent names in Jira', () => {
     expect(later.status).toBe('pass');
   });
   it('the CSV says "none declared", never blank or "human"', async () => {
-    await post({ ...base, committedAt: '2026-12-01T06:00:00Z', runOrder: 1, breaks: [brk, { ...brk, field: 'currency', agents: ['Copilot'], agentCommit: 'b41a5b5' }] });
+    await post({ ...base, committedAt: '2026-12-01T06:00:00Z', runOrder: 1, trailersRead: true, breaks: [brk, { ...brk, field: 'currency', agents: ['Copilot'], agentCommit: 'b41a5b5' }] });
     const { csv } = await panel('evidenceCsv', {}, 'KAN-13');
     const [head, ...rows] = csv.split('\r\n');
     expect(head.endsWith('agent named in commit trailers')).toBe(true);

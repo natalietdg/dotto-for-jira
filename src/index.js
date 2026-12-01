@@ -90,17 +90,23 @@ async function checkQueueRun(r, id) {
 
 // One run of a PR records at a time: two at once could leave the older one's issues as the PR's latest.
 const recordingKey = (id) => `recording:${id}`;
+const HOLD_MS = 60 * 1000;
 async function holdRecording(id) {
-  const hold = randomUUID();
+  const hold = { id: randomUUID(), until: Date.now() + HOLD_MS };
   for (let tries = 0; tries < 10; tries += 1) {
-    try { await kvs.set(recordingKey(id), hold, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); return hold; } // a crashed run frees it after a minute
-    catch { await new Promise((done) => setTimeout(done, 500)); }
+    try { await kvs.set(recordingKey(id), hold, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); return hold.id; }
+    catch {
+      // Forge may keep an expired key for up to 48 hours, so a hold left by a crashed run is cleared by its own expiry time.
+      const held = await kvs.get(recordingKey(id));
+      if (held && !(held.until > Date.now())) await kvs.delete(recordingKey(id));
+      else await new Promise((done) => setTimeout(done, 500));
+    }
   }
   return null;
 }
 // A run slower than the minute may find another run holding it by now: only its own hold is freed.
-async function releaseRecording(id, hold) {
-  if ((await kvs.get(recordingKey(id))) === hold) await kvs.delete(recordingKey(id));
+async function releaseRecording(id, holdId) {
+  if ((await kvs.get(recordingKey(id)))?.id === holdId) await kvs.delete(recordingKey(id));
 }
 
 // The later workflow run wins: a new push or force-push gets a higher run id, a re-run keeps its own. Older Actions send commit time only.
@@ -115,7 +121,7 @@ async function recordRun(r, id) {
   const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
   if (stored.some((s) => s && isNewerRun(s, r))) return json(409, { status: 'error', message: NEWER_RECORDED });
   const result = evaluate(r, { acks: acksCovering(acks, issueKeys), mode, knownIssueKeys: issueKeys });
-  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, runOrder: r.runOrder, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
+  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, runOrder: r.runOrder, trailersRead: r.trailersRead, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
   // Forge keeps up to 240 KiB per value: long "could affect" lists are cut to a few names plus a count before that.
   const fitted = fitRun(run);
   if (!fitted) return json(400, { status: 'error', message: `This PR's ${run.breaks.length} breaking changes are too large to record. Split it, or list planned changes in .dotto/exceptions.json.` });
@@ -159,7 +165,7 @@ resolver.define('issueGates', async ({ context }) => {
 const prName = (run) => (run.pr ? `PR #${run.pr}` : `branch ${run.branch}`);
 resolver.define('acknowledge', async ({ payload, context }) => {
   const issueKey = issueKeyOf(context);
-  const reason = String(payload?.reason ?? '').trim().slice(0, 300);
+  const reason = String(payload?.reason ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300); // one line: CI prints it, and a new line could start a GitHub workflow command
   if (!reason) return { error: 'Say in one line why this break is fine to ship.' };
   if (!(await canEdit(issueKey))) return { error: 'Only someone who can edit this issue acknowledges a break on it.' };
   const view = await issueView(issueKey);
@@ -175,7 +181,7 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const notEditable = (await Promise.all(stillThere.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
   if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();
-  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], issueKey, issueKeys: stillThere, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
+  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], trailersRead: run.trailersRead === true, issueKey, issueKeys: stillThere, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
   try { await kvs.set(ackKey(run.runId, target.id, stillThere), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
   // The issue's own history keeps it too, outside app storage.
   const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
@@ -190,9 +196,9 @@ resolver.define('evidenceCsv', async ({ context }) => {
   const issueKey = issueKeyOf(context);
   const view = await issueView(issueKey);
   const rows = view.runs.flatMap((run) => [
-    ...run.breaks.map((b) => ({ ...b, issueKey, repo: run.repo, pr: run.pr, sha: run.sha, reportedAt: run.at, current: true })),
-    // Also kept: an acknowledgement that no longer counts because the PR's issues changed since it was given.
-    ...run.acks.filter((a) => !isShownOn(run, a)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], agents: a.agents, acknowledged: a, reportedAt: '', current: run.breaks.some((b) => b.id === a.breakId) })),
+    ...run.breaks.map((b) => ({ ...b, issueKey, repo: run.repo, pr: run.pr, sha: run.sha, reportedAt: run.at, current: true, counts: b.acknowledged ? 'yes' : '', trailersRead: run.trailersRead })),
+    // Also kept: an acknowledgement that no longer counts, because its break left the run or the PR's issues changed since.
+    ...run.acks.filter((a) => !isShownOn(run, a)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], agents: a.agents, trailersRead: a.trailersRead, acknowledged: a, reportedAt: '', current: run.breaks.some((b) => b.id === a.breakId), counts: 'no' })),
   ]);
   return { name: `dotto-${issueKey}.csv`, csv: evidenceCsv(rows) };
 });

@@ -42,7 +42,7 @@ input[type="text"] { font: 14px/20px var(--ui); padding: 6px 8px; border: 1px so
 .type { font: 600 14px/20px var(--mono); overflow-wrap: anywhere; }
 .change { margin: 0; overflow-wrap: anywhere; }
 .change .from { text-decoration: line-through; text-decoration-color: var(--faint); }
-.affects { margin: 0; font-size: 13px; color: var(--muted); }
+.affects { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .label { font: 600 11px/16px var(--ui); letter-spacing: 0.02em; text-transform: uppercase; color: var(--faint); }
 .ack { margin: 2px 0 0; display: grid; gap: 2px; font-size: 13px; }
 .ack .who { color: var(--faint); font-size: 12px; }

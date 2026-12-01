@@ -9,7 +9,7 @@ import { withoutBranchType } from '../src/gate.js';
 const ISSUE_KEY = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9_]*-\d+)(?=$|[^A-Za-z0-9])/g;
 const NOT_KEYS = new Set(['UTF-8', 'UTF-16', 'SHA-1', 'SHA-256', 'SHA-512', 'ISO-8601', 'ES-2022']);
 const readJson = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback);
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }).trim(); // a codegen commit can list 25k files
 
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
 const keysIn = (s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase());
@@ -53,7 +53,7 @@ export function breaksFrom(drift, graph, exceptions = [], agentFiles = new Map()
   return (drift.diffs ?? []).filter((d) => d.breaking).flatMap((d) => {
     const affects = dependentsOf(d.nodeId, graph.edges ?? {});
     const node = nodeHash(d.nodeId);
-    const declared = agentFiles.get(String(d.nodeId).split(':')[0]); // node ids are `file:Type`; the path itself is never sent
+    const declared = agentFiles.get(asNodePath(String(d.nodeId).split(':')[0])); // node ids are `file:Type`; the path itself is never sent
     const named = declared ? { agents: declared.agents, agentCommit: declared.commit } : {};
     if (d.changeType === 'removed' || !(d.changes ?? []).length) return [withRepoOk({ schema: d.name, field: '', kind: 'type_removed', from: d.name, to: '', node, affects, ...named })];
     return d.changes.filter((c) => c.breaking).map((c) => withRepoOk({ schema: d.name, field: c.path ?? '', kind: c.type, from: asText(c.oldValue), to: asText(c.newValue), node, affects, ...named }));
@@ -81,32 +81,51 @@ export function prOfRun(event, refName) {
 export const signed = (body, secret, ts = Math.floor(Date.now() / 1000)) => ({ 'x-dotto-timestamp': String(ts), 'x-dotto-signature': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` });
 const fail = (message) => { console.log(`::error::Dotto · ${message}`); process.exit(1); };
 
-// Agent names a commit declares in its trailers. Self-reported: a commit without one says nothing either way.
+// Agent names a commit declares in its trailer block. Self-reported: a commit without one says nothing either way.
 const TRAILER = /^(co-authored-by|assisted-by|generated-by):[ \t]*(.+)$/gim;
 const KNOWN_AGENTS = { claude: 'Claude', copilot: 'Copilot', cursor: 'Cursor', devin: 'Devin', codex: 'Codex', aider: 'Aider', kiro: 'Kiro', jules: 'Jules', windsurf: 'Windsurf', cline: 'Cline', gemini: 'Gemini' };
 const KNOWN_AGENT = new RegExp(`\\b(${Object.keys(KNOWN_AGENTS).join('|')})\\b`, 'i');
-export function agentsInMessage(message) {
-  return [...new Set([...String(message ?? '').matchAll(TRAILER)].flatMap(([, kind, value]) => {
-    const name = value.replace(/<[^>]*>/g, '').trim().slice(0, 60);
+const AGENT_DOMAIN = /@(?:anthropic\.com|cursor\.com|cognition\.ai|openai\.com|aider\.chat|windsurf\.com|codeium\.com|cline\.bot)$/i;
+const GITHUB_NOREPLY = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i;
+const BIDI = /[‎‏‪-‮⁦-⁩]/g; // a right-to-left override could make one name read as another
+// A co-author counts as an agent by its address, never its name alone: "Claude Smith <claude.smith@acme.com>" is a person.
+function agentCoAuthor(name, email) {
+  const word = KNOWN_AGENT.exec(name)?.[1] ?? KNOWN_AGENT.exec(email)?.[1];
+  const login = GITHUB_NOREPLY.exec(email)?.[1] ?? '';
+  const fromAgent = AGENT_DOMAIN.test(email) || /\[bot\]$/i.test(login) || KNOWN_AGENT.test(login);
+  return word && fromAgent ? KNOWN_AGENTS[word.toLowerCase()] : null;
+}
+// `trailers` is a commit's trailer block (git's %(trailers)), so a body line that looks like one is not counted.
+export function agentsInMessage(trailers) {
+  return [...new Set([...String(trailers ?? '').matchAll(TRAILER)].flatMap(([, kind, value]) => {
+    const email = (/<([^>]*)>/.exec(value)?.[1] ?? '').trim();
+    const name = value.replace(/<[^>]*>/g, '').replace(BIDI, '').trim().slice(0, 60);
     if (!name) return [];
-    if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by and Generated-by name a tool, kept as written
-    const agent = KNOWN_AGENT.exec(name); // Co-Authored-By also names people: only a known agent counts, by its short name
-    return agent ? [KNOWN_AGENTS[agent[1].toLowerCase()]] : [];
+    if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by and Generated-by are a declaration, kept as written
+    const agent = agentCoAuthor(name, email);
+    return agent ? [agent] : [];
   }))];
 }
 
+// The scanner writes node ids with any other character as "_" (packages/@acme → packages/_acme), so paths are compared that way.
+const asNodePath = (path) => path.replace(/[^a-zA-Z0-9:/_.-]/g, '_');
 // Each file the PR's trailered commits changed → the agents they name and the latest such commit.
 export function agentsByFile(base) {
   const byFile = new Map();
   for (const sha of git('rev-list', '--reverse', `${base}..HEAD`).split('\n').filter(Boolean)) {
-    const agents = agentsInMessage(git('show', '-s', '--format=%B', sha));
+    const agents = agentsInMessage(git('show', '-s', '--format=%(trailers:unfold)', sha));
     if (!agents.length) continue;
-    for (const file of git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).split('\n').filter(Boolean)) {
+    const files = git('-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', sha).split('\0').filter(Boolean);
+    for (const file of files.map(asNodePath)) {
       const seen = byFile.get(file) ?? { agents: [], commit: '' };
       byFile.set(file, { agents: [...new Set([...seen.agents, ...agents])], commit: sha.slice(0, 7) });
     }
   }
   return byFile;
+}
+// Agent names are a label, never part of the check: if git can't read them, the check still runs and says so.
+function agentsByFileOrNone(base) {
+  try { return agentsByFile(base); } catch (e) { console.log(`::warning::Dotto · couldn't read commit trailers (${e.code ?? e.message}), so no agent names were sent.`); return null; }
 }
 
 // Run by run.mjs, which always calls it: no check on how node was started (spaces, symlinks, Windows paths).
@@ -131,11 +150,13 @@ export async function main() {
   const exceptions = exceptionsAt(base);
   const branch = env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || git('rev-parse', '--abbrev-ref', 'HEAD');
   const pr = prOfRun(event, env.GITHUB_REF_NAME);
-  const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions, agentsByFile(base));
+  const agentFiles = agentsByFileOrNone(base);
+  const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions, agentFiles ?? new Map());
   const body = JSON.stringify({
     repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, committedAt: git('show', '-s', '--format=%cI', 'HEAD'), pr, branch,
     runOrder: Number(env.GITHUB_RUN_ID) || undefined, // a new push gets a higher id, a re-run keeps its own
     queue: Boolean(event.merge_group), // a queue run checks against the PR's record and never changes it
+    trailersRead: agentFiles !== null, // lets Jira say "none declared" only when the trailers were actually read
     issueKeys: issueKeysFrom(event.merge_group ? '' : branch, subjects), // a queue ref's "pr-42" is not an issue key
     total: breaks.length, // Jira refuses a report it would have to cut, rather than pass on part of it
     breaks,

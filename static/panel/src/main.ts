@@ -103,7 +103,7 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
   if (b.from && b.to) { change.append(el('code', 'from', b.from), document.createTextNode(' → '), el('code', 'to', b.to)); } else change.textContent = b.kind.replace(/_/g, ' ') + (b.from ? ` (was ${b.from})` : b.to ? ` (${b.to})` : '');
   row.append(change);
   if (b.affects.length) { const a = el('p', 'affects'); a.append(el('span', 'label', 'Could affect'), document.createTextNode(` ${b.affects.join(', ')}`)); row.append(a); }
-  if (b.agents?.length) { const a = el('p', 'affects'); a.append(el('span', 'label', 'Commit trailer'), document.createTextNode(` ${b.agents.join(', ')}${b.agentCommit ? ` · ${b.agentCommit}` : ''}`)); row.append(a); } // self-reported; nothing shows without a trailer
+  if (b.agents?.length) { const a = el('p', 'affects'); a.append(el('span', 'label', 'Agent in commit trailer'), document.createTextNode(` ${b.agents.join(', ')}${b.agentCommit ? ` · ${b.agentCommit}` : ''}`)); row.append(a); } // self-reported; nothing shows without a trailer
   if (b.acknowledged) {
     const ack = b.acknowledged;
     const p = el('p', 'ack');
@@ -182,7 +182,11 @@ function settingsPage(s: Settings): void {
   const saved = el('p', 'note', s.savedBy && s.savedAt ? `Last saved by ${s.savedBy} · ${when(s.savedAt)}` : 'Not saved yet · Block is the default');
   save.addEventListener('click', async () => {
     const picked = (mode.querySelector('input:checked') as HTMLInputElement).value as Settings['mode'];
-    const res = await call<{ error?: string; savedBy?: string }>('saveMode', { mode: picked });
+    let res: { error?: string; savedBy?: string };
+    save.disabled = true;
+    try { res = await call<{ error?: string; savedBy?: string }>('saveMode', { mode: picked }); }
+    catch { saved.textContent = 'Jira didn\'t answer · nothing was saved. Try again.'; return; }
+    finally { save.disabled = false; }
     if (res.error) { saved.textContent = res.error; return; }
     saved.textContent = `Last saved by ${res.savedBy} · ${when(new Date().toISOString())}`;
     say(`Saved · ${picked === 'block' ? 'Block' : 'Warn'}`);
@@ -208,7 +212,11 @@ function settingsPage(s: Settings): void {
     const repo = normalRepo(repoInput.value); // the same name the server keeps, so a URL or other casing still hits the guard
     if (!repo) { out.replaceChildren(el('p', 'note error', 'Give the repo as owner/name, like acme/payments.')); return; }
     if (s.repos.some((r) => r.repo === repo) && pending !== repo) { pending = repo; out.replaceChildren(el('p', 'note', `${repo} already has a secret. Press again to replace it: the old one stops working now.`)); return; }
-    const res = await call<{ repo?: string; secret?: string; error?: string }>('newSecret', { repo });
+    let res: { repo?: string; secret?: string; error?: string };
+    make.disabled = true; // a second press would make a second secret and show one that no longer works
+    try { res = await call<{ repo?: string; secret?: string; error?: string }>('newSecret', { repo }); }
+    catch { out.replaceChildren(el('p', 'note error', 'Jira didn\'t answer. Press again to make the secret.')); return; }
+    finally { make.disabled = false; }
     pending = '';
     if (res.error) { out.replaceChildren(el('p', 'note error', res.error)); return; }
     s.repos = [...s.repos.filter((r) => r.repo !== res.repo), { repo: res.repo!, createdBy: 'you', createdAt: new Date().toISOString() }].sort((a, z) => a.repo.localeCompare(z.repo));
