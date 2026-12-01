@@ -14,6 +14,7 @@ const REPOS = 'repos'; // [{ repo, createdBy, createdAt }]: the repos that have 
 const TRIGGER = 'dotto-report';
 const secretKey = (repo) => `ci-secret:${repoId(repo)}`; // one secret per repo, so a repo can only report as itself
 const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, committedAt, issueKeys, at, breaks }: the latest run of one PR
+const latestKey = (id) => `latest:${id}`; // { issueKeys, committedAt }: the issues this PR names now; an older run on a dropped issue never counts
 const ackKey = (id, breakId) => `ack:${id}:${breakId}`; // one key per acknowledgement, written once, never overwritten
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': ['application/json'] }, body: JSON.stringify(body) });
@@ -76,6 +77,10 @@ export async function report(request) {
   const fitted = fitRun(run);
   if (!fitted) return json(400, { status: 'error', message: `This PR's ${run.breaks.length} breaking changes are too large to record. Split it, or list planned changes in .dotto/exceptions.json.` });
   await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), fitted)));
+  // An issue the PR no longer names loses its copy of the run, so nobody acknowledges from there.
+  const before = await kvs.get(latestKey(id));
+  await Promise.all((before?.issueKeys ?? []).filter((k) => !issueKeys.includes(k)).map((k) => kvs.delete(runKey(k, id))));
+  await kvs.set(latestKey(id), { issueKeys, committedAt: r.committedAt });
   return json(200, result);
 }
 
@@ -119,6 +124,8 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const run = view.runs.find((r) => r.runId === payload?.runId);
   const target = run?.breaks.find((b) => b.id === payload?.breakId);
   if (!target) return { error: 'That break is no longer in the latest run of this PR.' };
+  const latest = await kvs.get(latestKey(run.runId));
+  if (latest && !latest.issueKeys.includes(issueKey)) return { error: `The latest run of this PR no longer names ${issueKey}. Acknowledge it from an issue the PR names now.` };
   if (target.acknowledged) return { error: 'Already acknowledged.' };
   // The PR author picks the issue keys, so one editable issue is not enough: the acknowledgement counts on all of them.
   const { keys: stillThere, unanswered, refused: accessRefused } = await canonicalIssueKeys(run.issueKeys); // a deleted issue can't hold an acknowledgement back

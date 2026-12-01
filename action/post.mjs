@@ -10,11 +10,21 @@ const NOT_KEYS = new Set(['UTF-8', 'UTF-16', 'SHA-1', 'SHA-256', 'SHA-512', 'ISO
 const readJson = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback);
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
+// "bugfix_kan-13" names KAN-13: a branch-type word joined by "_" is not part of a project key.
+const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|STORY|REFACTOR|DOCS|TEST)_(?=[A-Z])/;
+const withoutBranchType = (key) => key.replace(BRANCH_TYPE, '');
+
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
 export function issueKeysFrom(branch, subjects) {
   const keys = [branch, ...subjects].flatMap((s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase()));
-  return [...new Set(keys)].filter((k) => !NOT_KEYS.has(k));
+  return [...new Set(keys.map(withoutBranchType))].filter((k) => !NOT_KEYS.has(k));
 }
+
+// Only a 200 carrying a Dotto status is read as one: a gateway error, a crash or an empty reply becomes an error, which fails.
+const DOTTO_FAILS = ['fail', 'error']; // Dotto's own refusal: its message is kept as it is
+export const replyOf = (ok, status, answered) => ((ok && ['pass', 'warn', ...DOTTO_FAILS].includes(answered?.status)) || DOTTO_FAILS.includes(answered?.status)
+  ? answered
+  : { ...answered, status: 'error', message: `Jira answered ${status}${answered?.message ? `: ${answered.message}` : ' without a Dotto result'}` });
 
 // Node ids are `file:Type`, field edges `file:Type:field`: only type-to-type edges are followed.
 const isTypeId = (id) => String(id).split(':').length === 2;
@@ -99,7 +109,7 @@ export async function main() {
     breaks,
   });
   const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body });
-  const reply = await res.json().catch(() => ({ status: 'error', message: `Jira answered ${res.status}` }));
+  const reply = replyOf(res.ok, res.status, await res.json().catch(() => ({})));
   for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
   const open = (reply.breaks ?? []).filter((b) => !b.acknowledged);
   if (open.length) console.log(`To approve a planned change, add to .dotto/exceptions.json on the base branch:\n${JSON.stringify(open.map((b) => ({ schema: b.schema, field: b.field, kind: b.kind, to: b.to, reason: '…' })), null, 2)}`);
