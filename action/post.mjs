@@ -82,26 +82,28 @@ export const signed = (body, secret, ts = Math.floor(Date.now() / 1000)) => ({ '
 const fail = (message) => { console.log(`::error::Dotto · ${message}`); process.exit(1); };
 
 // Agent names a commit declares in its trailer block. Self-reported: a commit without one says nothing either way.
-const TRAILER = /^(co-authored-by|assisted-by|generated-by):[ \t]*(.+)$/gim;
+const TRAILER = /^(co-authored-by|assisted-by|generated-by|made-with):[ \t]*(.+)$/gim; // Cursor writes "Made-with: Cursor"
 // The exact addresses and GitHub bot logins coding agents sign with. A person at a vendor, or a person whose login is
 // "jules", is not an agent.
-const AGENT_ADDRESSES = { 'noreply@anthropic.com': 'Claude', 'cursoragent@cursor.com': 'Cursor', 'noreply@openai.com': 'Codex', 'codex@openai.com': 'Codex', 'noreply@aider.chat': 'Aider', 'aider@aider.chat': 'Aider' };
-const AGENT_LOGINS = { copilot: 'Copilot', 'copilot-swe-agent[bot]': 'Copilot', 'devin-ai-integration[bot]': 'Devin', 'google-labs-jules[bot]': 'Jules', 'gemini-code-assist[bot]': 'Gemini' };
+const AGENT_ADDRESSES = { 'noreply@anthropic.com': 'Claude', 'copilot@github.com': 'Copilot', 'cursoragent@cursor.com': 'Cursor', 'noreply@openai.com': 'Codex', 'noreply@aider.chat': 'Aider', 'aider@aider.chat': 'Aider' };
+const AGENT_LOGINS = { copilot: 'Copilot', 'devin-ai-integration[bot]': 'Devin', 'google-labs-jules[bot]': 'Jules', 'gemini-code-assist[bot]': 'Gemini' }; // GitHub reserves the Copilot login for its bot
 const GITHUB_NOREPLY = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i;
 const BIDI = /[‎‏‪-‮⁦-⁩]/g; // a right-to-left override could make one name read as another
 // A co-author counts as an agent by its address, never its name alone: "Claude Smith <claude.smith@acme.com>" is a person.
-function agentCoAuthor(email) {
+export function agentCoAuthor(email) {
   const address = email.toLowerCase();
   return AGENT_ADDRESSES[address] ?? AGENT_LOGINS[GITHUB_NOREPLY.exec(address)?.[1] ?? ''] ?? null;
 }
 // `message` is a whole commit message: only its last paragraph counts, where git and GitHub put trailers, so a body line that looks like one is not counted.
 export function agentsInMessage(message) {
-  const lastParagraph = String(message ?? '').trim().split(/\n[ \t]*\n/).at(-1);
+  const paragraphs = String(message ?? '').replace(/\r\n?/g, '\n').trim().split(/\n[ \t]*\n/);
+  if (paragraphs.length < 2) return []; // a subject line alone has no trailers
+  const lastParagraph = paragraphs.at(-1);
   return [...new Set([...lastParagraph.matchAll(TRAILER)].flatMap(([, kind, value]) => {
     const email = (/<([^>]*)>/.exec(value)?.[1] ?? '').trim();
     const name = value.replace(/<[^>]*>/g, '').replace(BIDI, '').trim().slice(0, 60);
     if (!name) return [];
-    if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by and Generated-by are a declaration, kept as written
+    if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by, Generated-by and Made-with are a declaration, kept as written
     const agent = agentCoAuthor(email);
     return agent ? [agent] : [];
   }))];
@@ -113,7 +115,9 @@ const asNodePath = (path) => path.replace(/[^a-zA-Z0-9:/_.-]/g, '_');
 export function agentsByFile(base) {
   const byFile = new Map();
   for (const sha of git('rev-list', '--reverse', `${base}..HEAD`).split('\n').filter(Boolean)) {
-    const agents = agentsInMessage(git('show', '-s', '--format=%B', sha));
+    // An agent can also be the commit's author (Copilot's coding agent, Jules, Devin), with the person as co-author.
+    const author = agentCoAuthor(git('show', '-s', '--format=%ae', sha));
+    const agents = [...new Set([...(author ? [author] : []), ...agentsInMessage(git('show', '-s', '--format=%B', sha))])];
     if (!agents.length) continue;
     const files = git('-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', sha).split('\0').filter(Boolean);
     for (const file of files.map(asNodePath)) {

@@ -18,7 +18,7 @@ const { agentsInMessage, agentsByFile, breaksFrom } = await import('../action/po
 describe('agent names in a commit message', () => {
   it('keeps known agents from Co-Authored-By by short name, and Assisted-by / Generated-by as written', () => {
     expect(agentsInMessage('Fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>')).toEqual(['Claude']);
-    expect(agentsInMessage('co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>\nCo-authored-by: Mei Tan <mei@acme.com>')).toEqual(['Copilot']);
+    expect(agentsInMessage('Fix\n\nco-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>\nCo-authored-by: Mei Tan <mei@acme.com>')).toEqual(['Copilot']);
     expect(agentsInMessage('Fix\n\nAssisted-by: AcmeBot 2\nGenerated-by: in-house agent')).toEqual(['AcmeBot 2', 'in-house agent']);
     expect(agentsInMessage('Fix: the claude config\n\nNo trailers here')).toEqual([]);
   });

@@ -90,6 +90,7 @@ async function checkQueueRun(r, id) {
 
 // One run of a PR records at a time: two at once could leave the older one's issues as the PR's latest.
 const recordingKey = (id) => `recording:${id}`;
+// Longer than Forge lets a web trigger run (55 s), so a run still working can never find its own hold taken over.
 const HOLD_MS = 60 * 1000;
 async function holdRecording(id) {
   const hold = { id: randomUUID(), until: Date.now() + HOLD_MS };

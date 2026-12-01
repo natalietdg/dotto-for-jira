@@ -18,20 +18,25 @@ const { agentsInMessage, agentsByFile, breaksFrom } = await import('../action/po
 
 describe('who counts as an agent', () => {
   it('by address, never by a person\'s name', () => {
-    expect(agentsInMessage('Co-authored-by: Claude Smith <claude.smith@acme.com>\nCo-authored-by: Devin Lee <devin@acme.com>\nCo-authored-by: Jules Martin <jules@acme.com>')).toEqual([]);
-    expect(agentsInMessage('Co-Authored-By: Claude <noreply@anthropic.com>')).toEqual(['Claude']);
-    expect(agentsInMessage('Co-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>')).toEqual(['Devin']);
+    expect(agentsInMessage('Fix\n\nCo-authored-by: Claude Smith <claude.smith@acme.com>\nCo-authored-by: Devin Lee <devin@acme.com>\nCo-authored-by: Jules Martin <jules@acme.com>')).toEqual([]);
+    expect(agentsInMessage('Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>')).toEqual(['Claude']);
+    expect(agentsInMessage('Fix\n\nCo-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>')).toEqual(['Devin']);
   });
   it('not a vendor\'s employee, nor a person whose GitHub login is an agent word', () => {
-    expect(agentsInMessage('Co-authored-by: Jane Doe <jane@cursor.com>\nCo-authored-by: Jules Smith <12345+jules@users.noreply.github.com>\nCo-authored-by: Sam Codex <sam@cursor.com>')).toEqual([]);
-    expect(agentsInMessage('Co-authored-by: Cursor Agent <cursoragent@cursor.com>\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>')).toEqual(['Cursor', 'Copilot']);
+    expect(agentsInMessage('Fix\n\nCo-authored-by: Jane Doe <jane@cursor.com>\nCo-authored-by: Jules Smith <12345+jules@users.noreply.github.com>\nCo-authored-by: Sam Codex <sam@cursor.com>')).toEqual([]);
+    expect(agentsInMessage('Fix\n\nCo-authored-by: Cursor Agent <cursoragent@cursor.com>\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>')).toEqual(['Cursor', 'Copilot']);
   });
   it('a trailer in the last paragraph counts even with text above it; one in the body does not', () => {
     expect(agentsInMessage('Fix price\n\nSome text.\nCo-Authored-By: Claude <noreply@anthropic.com>')).toEqual(['Claude']);
     expect(agentsInMessage('Fix price\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\nWritten by hand after all.')).toEqual([]);
   });
+  it('Copilot in VS Code, Cursor\'s Made-with line, CRLF messages, and a subject line alone', () => {
+    expect(agentsInMessage('Fix\n\nCo-authored-by: Copilot <copilot@github.com>\nMade-with: Cursor')).toEqual(['Copilot', 'Cursor']);
+    expect(agentsInMessage('Fix\r\n\r\nCo-Authored-By: Claude <noreply@anthropic.com>\r\n\r\nWritten by hand after all.')).toEqual([]);
+    expect(agentsInMessage('Co-authored-by: Claude <noreply@anthropic.com>')).toEqual([]);
+  });
   it('drops right-to-left controls that could make one name read as another', () => {
-    expect(agentsInMessage('Assisted-by: ‮edualc')).toEqual(['edualc']);
+    expect(agentsInMessage('Fix\n\nAssisted-by: ‮edualc')).toEqual(['edualc']);
   });
 });
 
@@ -48,10 +53,13 @@ describe('reading a real repo', () => {
     g('commit', '-qam', 'KAN-13 three files\n\nCo-Authored-By: Claude <noreply@anthropic.com>');
     writeFileSync(join(repo, 'src/body.ts'), '2');
     g('commit', '-qam', 'KAN-13 by hand\n\nGenerated-by: the protobuf compiler, see below.\n\nMore text after it.');
+    mkdirSync(join(repo, 'bot'), { recursive: true }); writeFileSync(join(repo, 'bot/agent.ts'), '1'); g('add', '.');
+    execFileSync('git', ['-C', repo, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'KAN-13 agent-authored', '--author', 'Copilot <198982749+Copilot@users.noreply.github.com>']);
     const byFile = inRepo(() => agentsByFile('main'));
     const node = (p, t) => ({ nodeId: `${p.replace(/[^a-zA-Z0-9:/_.-]/g, '_')}:${t}`, name: t, breaking: true, changes: [{ type: 'field_removed', path: 'x', oldValue: 'string', breaking: true }] });
     const breaks = breaksFrom({ diffs: [node('packages/@acme/api/order.ts', 'A'), node('app/[id]/dto.ts', 'B'), node('src/café.ts', 'C'), node('src/body.ts', 'D')] }, { edges: {} }, [], byFile);
     expect(breaks.map((b) => b.agents)).toEqual([['Claude'], ['Claude'], ['Claude'], undefined]);
+    expect(byFile.get('bot/agent.ts')?.agents).toEqual(['Copilot']); // the agent is the commit's author
   });
 });
 
