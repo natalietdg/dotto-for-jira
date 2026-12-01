@@ -3,16 +3,13 @@
 import { createHash, createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { withoutBranchType } from '../src/gate.js';
 
 // Keys like KAN-13 or kan-13, between any non-alphanumerics: feature/kan-13-x, KAN-13_fix, MY_PROJ-7.
 const ISSUE_KEY = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9_]*-\d+)(?=$|[^A-Za-z0-9])/g;
 const NOT_KEYS = new Set(['UTF-8', 'UTF-16', 'SHA-1', 'SHA-256', 'SHA-512', 'ISO-8601', 'ES-2022']);
 const readJson = (file, fallback) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : fallback);
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-
-// "bugfix_kan-13" names KAN-13: a branch-type word joined by "_" is not part of a project key.
-const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|STORY|REFACTOR|DOCS|TEST)_(?=[A-Z])/;
-const withoutBranchType = (key) => { let k = key; while (BRANCH_TYPE.test(k)) k = k.replace(BRANCH_TYPE, ''); return k; }; // feature_bugfix_kan-1 → KAN-1
 
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
 const keysIn = (s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase());

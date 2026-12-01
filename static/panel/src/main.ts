@@ -116,8 +116,10 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
     form.append(input, go, note);
     form.addEventListener('submit', async (e) => {
       e.preventDefault(); go.disabled = true;
-      const next = await call<IssueView>('acknowledge', { runId: run.runId, breakId: b.id, reason: input.value });
-      go.disabled = false;
+      let next: IssueView;
+      try { next = await call<IssueView>('acknowledge', { runId: run.runId, breakId: b.id, reason: input.value }); }
+      catch { note.textContent = 'Jira didn\'t answer · nothing was saved. Try again.'; return; }
+      finally { go.disabled = false; } // a failed call never leaves the button dead
       if (next.error) { note.textContent = next.error; return; }
       say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema} · re-run the check on GitHub`);
       rerender(next);
@@ -150,7 +152,10 @@ function issuePanel(v: IssueView): void {
   }
   const foot = el('p', 'foot');
   const csv = el('button', 'link', 'Download the record (CSV)');
-  csv.addEventListener('click', async () => { const { name, csv: text } = await call<{ name: string; csv: string }>('evidenceCsv'); download(name, text); });
+  csv.addEventListener('click', async () => {
+    try { const { name, csv: text } = await call<{ name: string; csv: string }>('evidenceCsv'); download(name, text); }
+    catch { say('Jira didn\'t answer · try the download again'); }
+  });
   foot.append(csv, el('span', 'note', `Mode: ${v.mode === 'block' ? 'Block' : 'Warn'} · set by a Jira admin`));
   app.append(foot);
 }
@@ -214,7 +219,7 @@ function settingsPage(s: Settings): void {
   const required = el('li'); required.append(document.createTextNode('Make the dotto check a required status check in branch protection or a ruleset. A PR can edit its own workflow, so protect .github/ with CODEOWNERS review, or run Dotto as an organization required workflow.'));
   const exceptions = el('li'); exceptions.append(document.createTextNode('Optional: approve planned changes in .dotto/exceptions.json. Each entry matches one exact change (schema, field, kind and to; from is optional), and only the file on the base branch counts:'), el('pre', undefined, EXCEPTION_EXAMPLE));
   steps.append(urlRow, secretRow, workflow, required, exceptions);
-  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time and PR number, and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.'));
+  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time, PR number and workflow run number, whether it is a merge queue run, and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.'));
 }
 
 async function start(): Promise<void> {

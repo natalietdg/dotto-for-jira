@@ -32,6 +32,14 @@ export function verifySignature({ body, timestamp, signature, secret, now = Date
   return null;
 }
 
+// "bugfix_kan-13" names KAN-13: a branch-type word joined by "_" is not part of a project key.
+const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|STORY|REFACTOR|DOCS|TEST)_(?=[A-Z])/;
+export const withoutBranchType = (key) => { let k = key; while (BRANCH_TYPE.test(k)) k = k.replace(BRANCH_TYPE, ''); return k; }; // feature_bugfix_kan-1 → KAN-1
+
+export const MAX_ISSUE_KEYS = 20;
+// A merge queue checks ref gh-readonly-queue/<base>/pr-<n>-<sha>; Actions before 2.11 don't send `queue`, so the ref says it.
+const QUEUE_BRANCH = /^gh-readonly-queue\//;
+
 // Only the fields the gate needs: names and types, never file paths or code.
 export function parseReport(raw) {
   let r;
@@ -43,7 +51,9 @@ export function parseReport(raw) {
   if (!SHA.test(sha)) return { error: 'sha must be a commit hash.' };
   const committedAt = text(r.committedAt, 40);
   if (!Number.isFinite(Date.parse(committedAt))) return { error: 'committedAt must be the commit\'s ISO time.' };
-  const issueKeys = [...new Set((Array.isArray(r.issueKeys) ? r.issueKeys : []).map((k) => text(k, 40).toUpperCase()).filter((k) => ISSUE_KEY.test(k)))].slice(0, 20);
+  const issueKeys = [...new Set((Array.isArray(r.issueKeys) ? r.issueKeys : []).map((k) => text(k, 40).toUpperCase()).filter((k) => ISSUE_KEY.test(k)))];
+  // Refused, never cut: a dropped key would be an issue whose sign-off is never asked for.
+  if (issueKeys.length > MAX_ISSUE_KEYS) return { error: `This PR names ${issueKeys.length} issue keys in its branch and commit names; Dotto checks up to ${MAX_ISSUE_KEYS}. Reword the commit subjects or split the PR.` };
   const sent = Array.isArray(r.breaks) ? r.breaks : [];
   const total = Math.max(sent.length, Number.isInteger(r.total) ? r.total : 0);
   if (total > MAX_BREAKS) return { error: `This PR has ${total} breaking changes; Dotto checks up to ${MAX_BREAKS} in one PR. Split it, or list planned changes in .dotto/exceptions.json.` };
@@ -63,7 +73,8 @@ export function parseReport(raw) {
   const branch = text(r.branch, 200);
   if (!pr && !branch) return { error: 'Send the PR number or the branch name.' };
   const runOrder = Number.isSafeInteger(r.runOrder) && r.runOrder > 0 ? r.runOrder : null;
-  return { report: { repo, sha, committedAt, runOrder, queue: r.queue === true, pr, branch, issueKeys, breaks } };
+  const queue = r.queue === true || QUEUE_BRANCH.test(branch);
+  return { report: { repo, sha, committedAt, runOrder, queue, pr, branch, issueKeys, breaks } };
 }
 
 // One break, named the same on every run of its PR: the same change keeps its acknowledgement, a different one asks again.

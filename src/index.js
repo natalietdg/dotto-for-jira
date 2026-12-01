@@ -2,10 +2,10 @@
 import api, { route, webTrigger } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import ResolverModule from '@forge/resolver';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 // The package is CommonJS without an __esModule flag, so under "type": "module" the default import is the whole exports object.
 const Resolver = ResolverModule.default ?? ResolverModule;
-import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignature } from './gate.js';
+import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignature, withoutBranchType } from './gate.js';
 import { evidenceCsv } from './csv.js';
 import { normalRepo } from './setup.js';
 
@@ -44,12 +44,16 @@ async function canonicalIssueKeys(keys) {
   const found = await Promise.all(keys.map(async (key) => {
     try {
       const res = await api.asApp().requestJira(route`/rest/api/3/issue/${key}?fields=summary`);
-      if (res.ok) return { key: (await res.json()).key ?? key };
-      if (res.status === 404) return {};
-      return [401, 403].includes(res.status) ? { unanswered: key, refused: true } : { unanswered: key };
-    } catch { return { unanswered: key }; }
+      if (res.ok) return { sent: key, key: (await res.json()).key ?? key };
+      if (res.status === 404) return { sent: key };
+      return [401, 403].includes(res.status) ? { sent: key, unanswered: key, refused: true } : { sent: key, unanswered: key };
+    } catch { return { sent: key, unanswered: key }; }
   }));
-  return { keys: [...new Set(found.map((f) => f.key).filter(Boolean))], unanswered: found.map((f) => f.unanswered).filter(Boolean), refused: found.some((f) => f.refused) };
+  // CI sends a branch's DOCS_PORTAL-12 both whole and as PORTAL-12: when the whole key is a real issue, it is the one meant.
+  const realWhole = new Set(found.filter((f) => f.key).map((f) => f.sent));
+  const shadowed = (f) => found.some((w) => w.sent !== f.sent && realWhole.has(w.sent) && withoutBranchType(w.sent) === f.sent);
+  const kept = found.filter((f) => !shadowed(f));
+  return { keys: [...new Set(kept.map((f) => f.key).filter(Boolean))], unanswered: kept.map((f) => f.unanswered).filter(Boolean), refused: kept.some((f) => f.refused) };
 }
 // A 401/403 won't clear by waiting: it means the app has lost access, so an admin is named instead of "try again".
 const jiraUnansweredMessage = (keys, refused = false) => (refused ? `Jira refused Dotto access to ${keys.join(', ')}. A Jira admin checks the app's access.` : `Jira didn't answer for ${keys.join(', ')}. Try again in a minute.`);
@@ -70,8 +74,9 @@ export async function report(request) {
   if (refused) return json(401, { status: 'error', message: refused });
   const id = runId(r);
   if (r.queue) return json(200, await checkQueueRun(r, id));
-  if (!(await holdRecording(id))) return json(503, { status: 'error', message: 'Another run of this PR is being recorded right now. Re-run the check in a minute.' });
-  try { return await recordRun(r, id); } finally { await kvs.delete(recordingKey(id)); }
+  const hold = await holdRecording(id);
+  if (!hold) return json(503, { status: 'error', message: 'Another run of this PR is being recorded right now. Re-run the check in a minute.' });
+  try { return await recordRun(r, id); } finally { await releaseRecording(id, hold); }
 }
 
 // A merge queue run names only its commit subjects, so it checks against the issues the PR's own run recorded and stores nothing.
@@ -79,17 +84,23 @@ async function checkQueueRun(r, id) {
   const before = await kvs.get(latestKey(id));
   const [mode, { keys: issueKeys, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), canonicalIssueKeys(before?.issueKeys ?? r.issueKeys), acksOfRun(id)]);
   if (unanswered.length) return { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` };
-  return evaluate(r, { acks: acksCovering(acks, issueKeys), mode, knownIssueKeys: issueKeys });
+  // Judged on the PR's recorded issues: a commit subject's key is not "missing from this site" just because the PR's run didn't name it.
+  return evaluate({ ...r, issueKeys }, { acks: acksCovering(acks, issueKeys), mode, knownIssueKeys: issueKeys });
 }
 
 // One run of a PR records at a time: two at once could leave the older one's issues as the PR's latest.
 const recordingKey = (id) => `recording:${id}`;
 async function holdRecording(id) {
+  const hold = randomUUID();
   for (let tries = 0; tries < 10; tries += 1) {
-    try { await kvs.set(recordingKey(id), true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); return true; } // a crashed run frees it after a minute
+    try { await kvs.set(recordingKey(id), hold, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); return hold; } // a crashed run frees it after a minute
     catch { await new Promise((done) => setTimeout(done, 500)); }
   }
-  return false;
+  return null;
+}
+// A run slower than the minute may find another run holding it by now: only its own hold is freed.
+async function releaseRecording(id, hold) {
+  if ((await kvs.get(recordingKey(id))) === hold) await kvs.delete(recordingKey(id));
 }
 
 // The later workflow run wins: a new push or force-push gets a higher run id, a re-run keeps its own. Older Actions send commit time only.
@@ -173,13 +184,15 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
 
-// Every break in every PR run on this issue, plus acknowledgements whose break has left the latest run.
+const isShownOn = (run, ack) => run.breaks.some((b) => b.id === ack.breakId && b.acknowledged?.byId === ack.byId && b.acknowledged?.at === ack.at);
+// Every break in every PR run on this issue, plus acknowledgements not shown on one of those breaks.
 resolver.define('evidenceCsv', async ({ context }) => {
   const issueKey = issueKeyOf(context);
   const view = await issueView(issueKey);
   const rows = view.runs.flatMap((run) => [
     ...run.breaks.map((b) => ({ ...b, issueKey, repo: run.repo, pr: run.pr, sha: run.sha, reportedAt: run.at, current: true })),
-    ...run.acks.filter((a) => !run.breaks.some((b) => b.id === a.breakId)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], acknowledged: a, reportedAt: '', current: false })),
+    // Also kept: an acknowledgement that no longer counts because the PR's issues changed since it was given.
+    ...run.acks.filter((a) => !isShownOn(run, a)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], acknowledged: a, reportedAt: '', current: run.breaks.some((b) => b.id === a.breakId) })),
   ]);
   return { name: `dotto-${issueKey}.csv`, csv: evidenceCsv(rows) };
 });
