@@ -15,9 +15,11 @@ const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|S
 const withoutBranchType = (key) => { let k = key; while (BRANCH_TYPE.test(k)) k = k.replace(BRANCH_TYPE, ''); return k; }; // feature_bugfix_kan-1 → KAN-1
 
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
+const keysIn = (s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase());
 export function issueKeysFrom(branch, subjects) {
-  const keys = [branch, ...subjects].flatMap((s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase()));
-  return [...new Set(keys.map(withoutBranchType))].filter((k) => !NOT_KEYS.has(k));
+  // A branch key is sent whole and without its type word: Jira keeps whichever exists (DOCS_PORTAL-12 is a real key).
+  const fromBranch = keysIn(branch).flatMap((k) => [k, withoutBranchType(k)]);
+  return [...new Set([...fromBranch, ...subjects.flatMap(keysIn)])].filter((k) => !NOT_KEYS.has(k));
 }
 
 // Only a 200 carrying a Dotto status is read as one: a gateway error, a crash or an empty reply becomes an error, which fails.
@@ -104,6 +106,8 @@ export async function main() {
   const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions);
   const body = JSON.stringify({
     repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, committedAt: git('show', '-s', '--format=%cI', 'HEAD'), pr, branch,
+    runOrder: Number(env.GITHUB_RUN_ID) || undefined, // a new push gets a higher id, a re-run keeps its own
+    queue: Boolean(event.merge_group), // a queue run checks against the PR's record and never changes it
     issueKeys: issueKeysFrom(event.merge_group ? '' : branch, subjects), // a queue ref's "pr-42" is not an issue key
     total: breaks.length, // Jira refuses a report it would have to cut, rather than pass on part of it
     breaks,

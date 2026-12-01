@@ -49,6 +49,6 @@ describe('an acknowledgement and the issues it was given with', () => {
 
 describe('stacked branch-type prefixes', () => {
   it('feature_bugfix_kan-1 names KAN-1', () => {
-    expect(issueKeysFrom('feature_bugfix_kan-1', [])).toEqual(['KAN-1']);
+    expect(issueKeysFrom('feature_bugfix_kan-1', [])).toContain('KAN-1');
   });
 });

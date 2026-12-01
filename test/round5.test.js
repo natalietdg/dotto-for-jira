@@ -34,8 +34,8 @@ describe('a run on an issue the PR no longer names', () => {
 
 describe('branch-type prefix joined by "_"', () => {
   it('names the issue, and a real underscore project key stays whole', () => {
-    expect(issueKeysFrom('bugfix_kan-13-null-price', [])).toEqual(['KAN-13']);
-    expect(issueKeysFrom('feature_KAN-13', [])).toEqual(['KAN-13']);
+    expect(issueKeysFrom('bugfix_kan-13-null-price', [])).toEqual(['BUGFIX_KAN-13', 'KAN-13']); // round 28: Jira keeps the one that exists
+    expect(issueKeysFrom('feature_KAN-13', [])).toEqual(['FEATURE_KAN-13', 'KAN-13']);
     expect(issueKeysFrom('MY_PROJ-7', [])).toEqual(['MY_PROJ-7']);
   });
 });

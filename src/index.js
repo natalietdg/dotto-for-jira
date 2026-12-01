@@ -14,7 +14,7 @@ const REPOS = 'repos'; // [{ repo, createdBy, createdAt }]: the repos that have 
 const TRIGGER = 'dotto-report';
 const secretKey = (repo) => `ci-secret:${repoId(repo)}`; // one secret per repo, so a repo can only report as itself
 const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, committedAt, issueKeys, at, breaks }: the latest run of one PR
-const latestKey = (id) => `latest:${id}`; // { issueKeys, committedAt }: the issues this PR names now; an older run on a dropped issue never counts
+const latestKey = (id) => `latest:${id}`; // { issueKeys, committedAt, runOrder }: the issues this PR names now; an older run on a dropped issue never counts
 const issueSetId = (keys) => createHash('sha256').update([...keys].sort().join(',')).digest('hex').slice(0, 16); // fixed length: Forge keys stop at 500 characters
 const ackKey = (id, breakId, issueKeys) => `ack:${id}:${breakId}:${issueSetId(issueKeys)}`; // one per break and set of issues, written once: adding an issue asks again
 
@@ -35,8 +35,8 @@ async function queryAll(prefix) {
   return out;
 }
 const acksOfRun = async (id) => (await queryAll(`ack:${id}:`)).map((r) => r.value);
-// An acknowledgement counts only while every issue the PR names now was named when it was given (older acks kept no list).
-const acksCovering = (acks, issueKeys) => acks.filter((a) => !a.issueKeys || issueKeys.every((k) => a.issueKeys.includes(k)));
+// An acknowledgement counts only while every issue the PR names now was named when it was given (an ack from before 2.10 covers its own issue).
+const acksCovering = (acks, issueKeys) => acks.filter((a) => issueKeys.every((k) => (a.issueKeys ?? [a.issueKey]).includes(k)));
 
 // Issue keys CI found that are real issues, as Jira names them now: a moved issue reports under its new key.
 // Only a 404 means "no such issue". A 429, 5xx or network error is `unanswered`, so callers fail closed.
@@ -69,23 +69,49 @@ export async function report(request) {
   const refused = verifySignature({ body, timestamp: header(request.headers, 'x-dotto-timestamp'), signature: header(request.headers, 'x-dotto-signature'), secret: await kvs.getSecret(secretKey(r.repo)) });
   if (refused) return json(401, { status: 'error', message: refused });
   const id = runId(r);
-  const [mode, { keys: issueKeys, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id)]);
-  if (unanswered.length) return json(503, { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` });
+  if (r.queue) return json(200, await checkQueueRun(r, id));
+  if (!(await holdRecording(id))) return json(503, { status: 'error', message: 'Another run of this PR is being recorded right now. Re-run the check in a minute.' });
+  try { return await recordRun(r, id); } finally { await kvs.delete(recordingKey(id)); }
+}
+
+// A merge queue run names only its commit subjects, so it checks against the issues the PR's own run recorded and stores nothing.
+async function checkQueueRun(r, id) {
   const before = await kvs.get(latestKey(id));
-  // An older commit's run that arrives late is refused even when it names other issues than the newer run.
-  if (before && Date.parse(before.committedAt) > Date.parse(r.committedAt)) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
+  const [mode, { keys: issueKeys, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), canonicalIssueKeys(before?.issueKeys ?? r.issueKeys), acksOfRun(id)]);
+  if (unanswered.length) return { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` };
+  return evaluate(r, { acks: acksCovering(acks, issueKeys), mode, knownIssueKeys: issueKeys });
+}
+
+// One run of a PR records at a time: two at once could leave the older one's issues as the PR's latest.
+const recordingKey = (id) => `recording:${id}`;
+async function holdRecording(id) {
+  for (let tries = 0; tries < 10; tries += 1) {
+    try { await kvs.set(recordingKey(id), true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); return true; } // a crashed run frees it after a minute
+    catch { await new Promise((done) => setTimeout(done, 500)); }
+  }
+  return false;
+}
+
+// The later workflow run wins: a new push or force-push gets a higher run id, a re-run keeps its own. Older Actions send commit time only.
+const isNewerRun = (a, b) => (a.runOrder && b.runOrder ? a.runOrder > b.runOrder : Date.parse(a.committedAt) > Date.parse(b.committedAt));
+const NEWER_RECORDED = 'A run for a newer push of this PR is already recorded. Re-run the check on the latest run, or push a new commit.';
+
+async function recordRun(r, id) {
+  const [mode, { keys: issueKeys, unanswered, refused: accessRefused }, acks, before] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id), kvs.get(latestKey(id))]);
+  if (unanswered.length) return json(503, { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` });
+  // An older run that arrives late is refused even when it names other issues than the newer run.
+  if (before && isNewerRun(before, r)) return json(409, { status: 'error', message: NEWER_RECORDED });
   const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
-  // Ordered by commit time, not arrival: an older commit's slower run never replaces a newer commit's.
-  if (stored.some((s) => s && Date.parse(s.committedAt) > Date.parse(r.committedAt))) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
+  if (stored.some((s) => s && isNewerRun(s, r))) return json(409, { status: 'error', message: NEWER_RECORDED });
   const result = evaluate(r, { acks: acksCovering(acks, issueKeys), mode, knownIssueKeys: issueKeys });
-  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
+  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, runOrder: r.runOrder, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
   // Forge keeps up to 240 KiB per value: long "could affect" lists are cut to a few names plus a count before that.
   const fitted = fitRun(run);
   if (!fitted) return json(400, { status: 'error', message: `This PR's ${run.breaks.length} breaking changes are too large to record. Split it, or list planned changes in .dotto/exceptions.json.` });
   await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), fitted)));
   // An issue the PR no longer names loses its copy of the run, so nobody acknowledges from there.
   await Promise.all((before?.issueKeys ?? []).filter((k) => !issueKeys.includes(k)).map((k) => kvs.delete(runKey(k, id))));
-  await kvs.set(latestKey(id), { issueKeys, committedAt: r.committedAt });
+  await kvs.set(latestKey(id), { issueKeys, committedAt: r.committedAt, runOrder: r.runOrder });
   return json(200, result);
 }
 

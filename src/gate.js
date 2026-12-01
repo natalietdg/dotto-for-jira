@@ -62,7 +62,8 @@ export function parseReport(raw) {
   const pr = Number.isInteger(r.pr) && r.pr > 0 ? r.pr : null;
   const branch = text(r.branch, 200);
   if (!pr && !branch) return { error: 'Send the PR number or the branch name.' };
-  return { report: { repo, sha, committedAt, pr, branch, issueKeys, breaks } };
+  const runOrder = Number.isSafeInteger(r.runOrder) && r.runOrder > 0 ? r.runOrder : null;
+  return { report: { repo, sha, committedAt, runOrder, queue: r.queue === true, pr, branch, issueKeys, breaks } };
 }
 
 // One break, named the same on every run of its PR: the same change keeps its acknowledgement, a different one asks again.
