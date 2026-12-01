@@ -2,7 +2,7 @@
 import api, { route, webTrigger } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import ResolverModule from '@forge/resolver';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 // The package is CommonJS without an __esModule flag, so under "type": "module" the default import is the whole exports object.
 const Resolver = ResolverModule.default ?? ResolverModule;
 import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignature } from './gate.js';
@@ -15,7 +15,8 @@ const TRIGGER = 'dotto-report';
 const secretKey = (repo) => `ci-secret:${repoId(repo)}`; // one secret per repo, so a repo can only report as itself
 const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, committedAt, issueKeys, at, breaks }: the latest run of one PR
 const latestKey = (id) => `latest:${id}`; // { issueKeys, committedAt }: the issues this PR names now; an older run on a dropped issue never counts
-const ackKey = (id, breakId, issueKeys) => `ack:${id}:${breakId}:${[...issueKeys].sort().join('.')}`; // one per break and set of issues, written once: adding an issue asks again
+const issueSetId = (keys) => createHash('sha256').update([...keys].sort().join(',')).digest('hex').slice(0, 16); // fixed length: Forge keys stop at 500 characters
+const ackKey = (id, breakId, issueKeys) => `ack:${id}:${breakId}:${issueSetId(issueKeys)}`; // one per break and set of issues, written once: adding an issue asks again
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': ['application/json'] }, body: JSON.stringify(body) });
 const header = (headers, name) => { const v = headers?.[name] ?? headers?.[name.toLowerCase()]; return Array.isArray(v) ? v[0] : v; };
