@@ -4,8 +4,9 @@ A PR that breaks an API contract fails its GitHub check until someone acknowledg
 
 - **CI:** `action/` runs Dotto (`dotto crawl`, `dotto scan`, pinned inside the Action), keeps breaking changes only, signs them (HMAC-SHA256, 5-minute window) and posts them to the app's web trigger. Issue keys come from the branch name and commit subjects only.
 - **Jira:** the issue panel lists each break (`OrderDto.price · number → number | null · could affect CheckoutRequest`) with Acknowledge and a one-line reason. An acknowledgement covers that named change only; a new break asks again.
+- **Agents named in commits:** when a commit that changed a break's type file has a `Co-Authored-By` trailer naming a coding agent (Claude, Copilot, Cursor…), or an `Assisted-by` / `Generated-by` trailer, the break shows `Commit trailer: Claude · a1b2c3d`. It is self-reported: no trailer means nothing was declared, not that a person wrote it. It never changes the check.
 - **Block or Warn:** a Jira admin picks in Dotto settings. Block fails the check until every break is acknowledged; Warn passes and lists them.
-- **Sent to Jira:** field names, type text (like `number | null`), dependent type names, issue keys, the branch name, repo, commit, commit time, PR number and workflow run number, whether it is a merge queue run, and a hash of each changed type's file and name. Never file paths or code.
+- **Sent to Jira:** field names, type text (like `number | null`), dependent type names, issue keys, the branch name, repo, commit, commit time, PR number and workflow run number, whether it is a merge queue run, agent names from commit trailers (Co-Authored-By, Assisted-by, Generated-by), and a hash of each changed type's file and name. Never file paths or code.
 
 ## Install
 

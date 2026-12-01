@@ -47,13 +47,16 @@ const approves = (x, b) => x && x.schema === b.schema && (x.field ?? '') === b.f
   && (x.to ?? '') === b.to && (x.from === undefined || x.from === b.from);
 // Breaking changes only, as names and types. A removed type is one break. `exceptions` come from the PR's base,
 // so a PR can't approve its own break.
-export function breaksFrom(drift, graph, exceptions = []) {
+// `agentFiles` (from agentsByFile) adds the agents named by trailered commits that changed the type's file.
+export function breaksFrom(drift, graph, exceptions = [], agentFiles = new Map()) {
   const withRepoOk = (b) => { const ok = exceptions.find((x) => approves(x, b)); return ok ? { ...b, inRepo: String(ok.reason ?? '').trim() || 'listed in .dotto/exceptions.json' } : b; };
   return (drift.diffs ?? []).filter((d) => d.breaking).flatMap((d) => {
     const affects = dependentsOf(d.nodeId, graph.edges ?? {});
     const node = nodeHash(d.nodeId);
-    if (d.changeType === 'removed' || !(d.changes ?? []).length) return [withRepoOk({ schema: d.name, field: '', kind: 'type_removed', from: d.name, to: '', node, affects })];
-    return d.changes.filter((c) => c.breaking).map((c) => withRepoOk({ schema: d.name, field: c.path ?? '', kind: c.type, from: asText(c.oldValue), to: asText(c.newValue), node, affects }));
+    const declared = agentFiles.get(String(d.nodeId).split(':')[0]); // node ids are `file:Type`; the path itself is never sent
+    const named = declared ? { agents: declared.agents, agentCommit: declared.commit } : {};
+    if (d.changeType === 'removed' || !(d.changes ?? []).length) return [withRepoOk({ schema: d.name, field: '', kind: 'type_removed', from: d.name, to: '', node, affects, ...named })];
+    return d.changes.filter((c) => c.breaking).map((c) => withRepoOk({ schema: d.name, field: c.path ?? '', kind: c.type, from: asText(c.oldValue), to: asText(c.newValue), node, affects, ...named }));
   });
 }
 
@@ -78,6 +81,34 @@ export function prOfRun(event, refName) {
 export const signed = (body, secret, ts = Math.floor(Date.now() / 1000)) => ({ 'x-dotto-timestamp': String(ts), 'x-dotto-signature': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` });
 const fail = (message) => { console.log(`::error::Dotto · ${message}`); process.exit(1); };
 
+// Agent names a commit declares in its trailers. Self-reported: a commit without one says nothing either way.
+const TRAILER = /^(co-authored-by|assisted-by|generated-by):[ \t]*(.+)$/gim;
+const KNOWN_AGENTS = { claude: 'Claude', copilot: 'Copilot', cursor: 'Cursor', devin: 'Devin', codex: 'Codex', aider: 'Aider', kiro: 'Kiro', jules: 'Jules', windsurf: 'Windsurf', cline: 'Cline', gemini: 'Gemini' };
+const KNOWN_AGENT = new RegExp(`\\b(${Object.keys(KNOWN_AGENTS).join('|')})\\b`, 'i');
+export function agentsInMessage(message) {
+  return [...new Set([...String(message ?? '').matchAll(TRAILER)].flatMap(([, kind, value]) => {
+    const name = value.replace(/<[^>]*>/g, '').trim().slice(0, 60);
+    if (!name) return [];
+    if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by and Generated-by name a tool, kept as written
+    const agent = KNOWN_AGENT.exec(name); // Co-Authored-By also names people: only a known agent counts, by its short name
+    return agent ? [KNOWN_AGENTS[agent[1].toLowerCase()]] : [];
+  }))];
+}
+
+// Each file the PR's trailered commits changed → the agents they name and the latest such commit.
+export function agentsByFile(base) {
+  const byFile = new Map();
+  for (const sha of git('rev-list', '--reverse', `${base}..HEAD`).split('\n').filter(Boolean)) {
+    const agents = agentsInMessage(git('show', '-s', '--format=%B', sha));
+    if (!agents.length) continue;
+    for (const file of git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).split('\n').filter(Boolean)) {
+      const seen = byFile.get(file) ?? { agents: [], commit: '' };
+      byFile.set(file, { agents: [...new Set([...seen.agents, ...agents])], commit: sha.slice(0, 7) });
+    }
+  }
+  return byFile;
+}
+
 // Run by run.mjs, which always calls it: no check on how node was started (spaces, symlinks, Windows paths).
 export async function main() {
   const env = process.env;
@@ -100,7 +131,7 @@ export async function main() {
   const exceptions = exceptionsAt(base);
   const branch = env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || git('rev-parse', '--abbrev-ref', 'HEAD');
   const pr = prOfRun(event, env.GITHUB_REF_NAME);
-  const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions);
+  const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions, agentsByFile(base));
   const body = JSON.stringify({
     repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, committedAt: git('show', '-s', '--format=%cI', 'HEAD'), pr, branch,
     runOrder: Number(env.GITHUB_RUN_ID) || undefined, // a new push gets a higher id, a re-run keeps its own
@@ -112,7 +143,7 @@ export async function main() {
   const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body, signal: AbortSignal.timeout(60000) })
     .catch((e) => fail(`Jira didn't answer (${e.cause?.code ?? e.name}), so nothing was checked. Re-run the check.`));
   const reply = replyOf(res.ok, res.status, await res.json().catch(() => ({})));
-  for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
+  for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.agents?.length ? ` · commit trailers name: ${b.agents.join(', ')} (${b.agentCommit})` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
   const open = (reply.breaks ?? []).filter((b) => !b.acknowledged);
   if (open.length) console.log(`To approve a planned change, add to .dotto/exceptions.json on the base branch:\n${JSON.stringify(open.map((b) => ({ schema: b.schema, field: b.field, kind: b.kind, to: b.to, reason: '…' })), null, 2)}`);
   console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${reply.message}`);

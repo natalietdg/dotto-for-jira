@@ -9,6 +9,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 const NODE = /^[0-9a-f]{16}$/;
 const MAX_BREAKS = 200;
 const MAX_AFFECTS = 50;
+const MAX_AGENTS = 5;
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 // The parts that name a break, and how long each may be: a longer one is refused, never cut, so two changes can't share a name.
 const NAME_LIMITS = { schema: 120, field: 200, kind: 60, from: 200, to: 200 };
@@ -68,6 +69,9 @@ export function parseReport(raw) {
     node: NODE.test(b?.node) ? b.node : '', // a hash of the changed type's file and name, never the path itself
     affects: [...new Set((Array.isArray(b?.affects) ? b.affects : []).map((a) => text(a, 120)).filter(Boolean))].slice(0, MAX_AFFECTS),
     inRepo: text(b?.inRepo, 300) || null, // the reason from .dotto/exceptions.json at the PR's base
+    // Agents named in trailers of commits that changed the type's file: self-reported, shown as such, never part of breakId.
+    agents: [...new Set((Array.isArray(b?.agents) ? b.agents : []).map((a) => text(a, 60).trim()).filter(Boolean))].slice(0, MAX_AGENTS),
+    agentCommit: SHA.test(b?.agentCommit) ? b.agentCommit : '',
   })).filter((b) => b.schema && b.kind);
   const pr = Number.isInteger(r.pr) && r.pr > 0 ? r.pr : null;
   const branch = text(r.branch, 200);

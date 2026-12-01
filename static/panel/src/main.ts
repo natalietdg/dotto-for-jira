@@ -7,7 +7,7 @@ import { evidenceCsv } from '../../../src/csv.js';
 import { EXCEPTION_EXAMPLE, WORKFLOW, normalRepo } from '../../../src/setup.js';
 
 type Ack = { by?: string; byId?: string; at?: string; sha?: string; reason: string; inRepo?: boolean };
-type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; acknowledged: Ack | null };
+type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; agents?: string[]; agentCommit?: string; acknowledged: Ack | null };
 type Run = { runId: string; repo: string; sha: string; pr: number | null; branch: string; issueKeys: string[]; at: string; status: 'pass' | 'warn' | 'fail'; breaks: Break[] };
 type IssueView = { issueKey: string; mode: 'block' | 'warn'; runs: Run[]; canAcknowledge: boolean; error?: string };
 type RepoSecret = { repo: string; createdBy: string; createdAt: string };
@@ -25,7 +25,7 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' 
 // ---- Demo data: one PR on KAN-13, two breaks, one acknowledged. Actions change it in place.
 const DEMO_ISSUE: IssueView = { issueKey: 'KAN-13', mode: 'block', canAcknowledge: true, runs: [{
   runId: 'r1', repo: 'acme/payments', sha: 'b41a5b5', pr: 42, branch: 'KAN-13-nullable-price', issueKeys: ['KAN-13'], at: '2026-11-29T06:05:00.000Z', status: 'fail', breaks: [
-    { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], acknowledged: null },
+    { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], agents: ['Claude'], agentCommit: 'b41a5b5', acknowledged: null },
     { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', byId: 'mei', at: '2026-11-29T06:20:00.000Z', sha: 'b41a5b5', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
   ] }] };
 const DEMO_SETTINGS: Settings = { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', repos: [{ repo: 'acme/payments', createdBy: 'Dana Ong', createdAt: '2026-11-28T09:05:00.000Z' }], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
@@ -103,6 +103,7 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
   if (b.from && b.to) { change.append(el('code', 'from', b.from), document.createTextNode(' → '), el('code', 'to', b.to)); } else change.textContent = b.kind.replace(/_/g, ' ') + (b.from ? ` (was ${b.from})` : b.to ? ` (${b.to})` : '');
   row.append(change);
   if (b.affects.length) { const a = el('p', 'affects'); a.append(el('span', 'label', 'Could affect'), document.createTextNode(` ${b.affects.join(', ')}`)); row.append(a); }
+  if (b.agents?.length) { const a = el('p', 'affects'); a.append(el('span', 'label', 'Commit trailer'), document.createTextNode(` ${b.agents.join(', ')}${b.agentCommit ? ` · ${b.agentCommit}` : ''}`)); row.append(a); } // self-reported; nothing shows without a trailer
   if (b.acknowledged) {
     const ack = b.acknowledged;
     const p = el('p', 'ack');
@@ -158,6 +159,7 @@ function issuePanel(v: IssueView): void {
   });
   foot.append(csv, el('span', 'note', `Mode: ${v.mode === 'block' ? 'Block' : 'Warn'} · set by a Jira admin`));
   app.append(foot);
+  if (v.runs.some((r) => r.breaks.some((b) => b.agents?.length))) app.append(el('p', 'note', 'Agent names come from commit trailers. Self-reported, so a break without one may still involve an agent.'));
 }
 
 // ---- Admin settings
@@ -219,7 +221,7 @@ function settingsPage(s: Settings): void {
   const required = el('li'); required.append(document.createTextNode('Make the dotto check a required status check in branch protection or a ruleset. A PR can edit its own workflow, so protect .github/ with CODEOWNERS review, or run Dotto as an organization required workflow.'));
   const exceptions = el('li'); exceptions.append(document.createTextNode('Optional: approve planned changes in .dotto/exceptions.json. Each entry matches one exact change (schema, field, kind and to; from is optional), and only the file on the base branch counts:'), el('pre', undefined, EXCEPTION_EXAMPLE));
   steps.append(urlRow, secretRow, workflow, required, exceptions);
-  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time, PR number and workflow run number, whether it is a merge queue run, and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.'));
+  app.append(steps, el('p', 'note', 'Sent to Jira: field names, type text (like number | null), dependent type names, issue keys, the branch name, the repo, commit, commit time, PR number and workflow run number, whether it is a merge queue run, agent names from commit trailers (Co-Authored-By, Assisted-by, Generated-by), and a hash of each changed type\'s file and name. Never file paths or code. Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.'));
 }
 
 async function start(): Promise<void> {

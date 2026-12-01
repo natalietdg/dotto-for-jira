@@ -175,7 +175,7 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const notEditable = (await Promise.all(stillThere.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
   if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();
-  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, issueKeys: stillThere, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
+  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], issueKey, issueKeys: stillThere, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
   try { await kvs.set(ackKey(run.runId, target.id, stillThere), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
   // The issue's own history keeps it too, outside app storage.
   const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
@@ -192,7 +192,7 @@ resolver.define('evidenceCsv', async ({ context }) => {
   const rows = view.runs.flatMap((run) => [
     ...run.breaks.map((b) => ({ ...b, issueKey, repo: run.repo, pr: run.pr, sha: run.sha, reportedAt: run.at, current: true })),
     // Also kept: an acknowledgement that no longer counts because the PR's issues changed since it was given.
-    ...run.acks.filter((a) => !isShownOn(run, a)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], acknowledged: a, reportedAt: '', current: run.breaks.some((b) => b.id === a.breakId) })),
+    ...run.acks.filter((a) => !isShownOn(run, a)).map((a) => ({ issueKey, repo: a.repo, pr: a.pr, sha: a.sha, label: a.label ?? breakLabel(a), affects: a.affects ?? [], agents: a.agents, acknowledged: a, reportedAt: '', current: run.breaks.some((b) => b.id === a.breakId) })),
   ]);
   return { name: `dotto-${issueKey}.csv`, csv: evidenceCsv(rows) };
 });
