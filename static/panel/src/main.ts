@@ -43,7 +43,7 @@ function demoCall(name: string, payload: any): unknown {
     for (const r of DEMO_ISSUE.runs) r.status = r.breaks.every((b) => b.acknowledged) ? 'pass' : 'fail';
     return DEMO_ISSUE;
   }
-  if (name === 'evidenceCsv') return { name: 'dotto-KAN-13.csv', csv: evidenceCsv(DEMO_ISSUE.runs.flatMap((r) => r.breaks.map((b) => ({ ...b, issueKey: 'KAN-13', repo: r.repo, pr: r.pr, sha: r.sha, reportedAt: r.at, current: true })))) };
+  if (name === 'evidenceCsv') return { name: 'dotto-KAN-13.csv', csv: evidenceCsv(DEMO_ISSUE.runs.flatMap((r) => r.breaks.map((b) => ({ ...b, issueKey: 'KAN-13', repo: r.repo, pr: r.pr, sha: r.sha, reportedAt: r.at, current: true, counts: b.acknowledged ? 'yes' : '', trailersRead: true })))) };
   if (name === 'settings') return DEMO_SETTINGS;
   if (name === 'saveMode') { DEMO_SETTINGS.mode = payload.mode; DEMO_SETTINGS.savedBy = 'Dana Ong'; DEMO_SETTINGS.savedAt = new Date().toISOString(); return { mode: payload.mode, savedBy: 'Dana Ong' }; }
   if (name === 'newSecret') {

@@ -83,26 +83,26 @@ const fail = (message) => { console.log(`::error::Dotto · ${message}`); process
 
 // Agent names a commit declares in its trailer block. Self-reported: a commit without one says nothing either way.
 const TRAILER = /^(co-authored-by|assisted-by|generated-by):[ \t]*(.+)$/gim;
-const KNOWN_AGENTS = { claude: 'Claude', copilot: 'Copilot', cursor: 'Cursor', devin: 'Devin', codex: 'Codex', aider: 'Aider', kiro: 'Kiro', jules: 'Jules', windsurf: 'Windsurf', cline: 'Cline', gemini: 'Gemini' };
-const KNOWN_AGENT = new RegExp(`\\b(${Object.keys(KNOWN_AGENTS).join('|')})\\b`, 'i');
-const AGENT_DOMAIN = /@(?:anthropic\.com|cursor\.com|cognition\.ai|openai\.com|aider\.chat|windsurf\.com|codeium\.com|cline\.bot)$/i;
+// The exact addresses and GitHub bot logins coding agents sign with. A person at a vendor, or a person whose login is
+// "jules", is not an agent.
+const AGENT_ADDRESSES = { 'noreply@anthropic.com': 'Claude', 'cursoragent@cursor.com': 'Cursor', 'noreply@openai.com': 'Codex', 'codex@openai.com': 'Codex', 'noreply@aider.chat': 'Aider', 'aider@aider.chat': 'Aider' };
+const AGENT_LOGINS = { copilot: 'Copilot', 'copilot-swe-agent[bot]': 'Copilot', 'devin-ai-integration[bot]': 'Devin', 'google-labs-jules[bot]': 'Jules', 'gemini-code-assist[bot]': 'Gemini' };
 const GITHUB_NOREPLY = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i;
 const BIDI = /[‎‏‪-‮⁦-⁩]/g; // a right-to-left override could make one name read as another
 // A co-author counts as an agent by its address, never its name alone: "Claude Smith <claude.smith@acme.com>" is a person.
-function agentCoAuthor(name, email) {
-  const word = KNOWN_AGENT.exec(name)?.[1] ?? KNOWN_AGENT.exec(email)?.[1];
-  const login = GITHUB_NOREPLY.exec(email)?.[1] ?? '';
-  const fromAgent = AGENT_DOMAIN.test(email) || /\[bot\]$/i.test(login) || KNOWN_AGENT.test(login);
-  return word && fromAgent ? KNOWN_AGENTS[word.toLowerCase()] : null;
+function agentCoAuthor(email) {
+  const address = email.toLowerCase();
+  return AGENT_ADDRESSES[address] ?? AGENT_LOGINS[GITHUB_NOREPLY.exec(address)?.[1] ?? ''] ?? null;
 }
-// `trailers` is a commit's trailer block (git's %(trailers)), so a body line that looks like one is not counted.
-export function agentsInMessage(trailers) {
-  return [...new Set([...String(trailers ?? '').matchAll(TRAILER)].flatMap(([, kind, value]) => {
+// `message` is a whole commit message: only its last paragraph counts, where git and GitHub put trailers, so a body line that looks like one is not counted.
+export function agentsInMessage(message) {
+  const lastParagraph = String(message ?? '').trim().split(/\n[ \t]*\n/).at(-1);
+  return [...new Set([...lastParagraph.matchAll(TRAILER)].flatMap(([, kind, value]) => {
     const email = (/<([^>]*)>/.exec(value)?.[1] ?? '').trim();
     const name = value.replace(/<[^>]*>/g, '').replace(BIDI, '').trim().slice(0, 60);
     if (!name) return [];
     if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by and Generated-by are a declaration, kept as written
-    const agent = agentCoAuthor(name, email);
+    const agent = agentCoAuthor(email);
     return agent ? [agent] : [];
   }))];
 }
@@ -113,7 +113,7 @@ const asNodePath = (path) => path.replace(/[^a-zA-Z0-9:/_.-]/g, '_');
 export function agentsByFile(base) {
   const byFile = new Map();
   for (const sha of git('rev-list', '--reverse', `${base}..HEAD`).split('\n').filter(Boolean)) {
-    const agents = agentsInMessage(git('show', '-s', '--format=%(trailers:unfold)', sha));
+    const agents = agentsInMessage(git('show', '-s', '--format=%B', sha));
     if (!agents.length) continue;
     const files = git('-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', sha).split('\0').filter(Boolean);
     for (const file of files.map(asNodePath)) {
@@ -164,9 +164,10 @@ export async function main() {
   const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body, signal: AbortSignal.timeout(60000) })
     .catch((e) => fail(`Jira didn't answer (${e.cause?.code ?? e.name}), so nothing was checked. Re-run the check.`));
   const reply = replyOf(res.ok, res.status, await res.json().catch(() => ({})));
-  for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.agents?.length ? ` · commit trailers name: ${b.agents.join(', ')} (${b.agentCommit})` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
+  const line = (v) => String(v ?? '').replace(/[\r\n]+/g, ' '); // stored text (labels, older reasons) is printed on one line, so it can't start a workflow command
+  for (const b of reply.breaks ?? []) console.log(line(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.agents?.length ? ` · commit trailers name: ${b.agents.join(', ')} (${b.agentCommit})` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`));
   const open = (reply.breaks ?? []).filter((b) => !b.acknowledged);
   if (open.length) console.log(`To approve a planned change, add to .dotto/exceptions.json on the base branch:\n${JSON.stringify(open.map((b) => ({ schema: b.schema, field: b.field, kind: b.kind, to: b.to, reason: '…' })), null, 2)}`);
-  console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${reply.message}`);
+  console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${line(reply.message)}`);
   process.exit(reply.status === 'fail' || reply.status === 'error' ? 1 : 0); // an error fails too: a check that can't ask Jira never passes
 }

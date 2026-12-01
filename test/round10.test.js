@@ -22,6 +22,14 @@ describe('who counts as an agent', () => {
     expect(agentsInMessage('Co-Authored-By: Claude <noreply@anthropic.com>')).toEqual(['Claude']);
     expect(agentsInMessage('Co-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>')).toEqual(['Devin']);
   });
+  it('not a vendor\'s employee, nor a person whose GitHub login is an agent word', () => {
+    expect(agentsInMessage('Co-authored-by: Jane Doe <jane@cursor.com>\nCo-authored-by: Jules Smith <12345+jules@users.noreply.github.com>\nCo-authored-by: Sam Codex <sam@cursor.com>')).toEqual([]);
+    expect(agentsInMessage('Co-authored-by: Cursor Agent <cursoragent@cursor.com>\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>')).toEqual(['Cursor', 'Copilot']);
+  });
+  it('a trailer in the last paragraph counts even with text above it; one in the body does not', () => {
+    expect(agentsInMessage('Fix price\n\nSome text.\nCo-Authored-By: Claude <noreply@anthropic.com>')).toEqual(['Claude']);
+    expect(agentsInMessage('Fix price\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n\nWritten by hand after all.')).toEqual([]);
+  });
   it('drops right-to-left controls that could make one name read as another', () => {
     expect(agentsInMessage('Assisted-by: ‮edualc')).toEqual(['edualc']);
   });
@@ -85,6 +93,24 @@ describe('a PR branch named gh-readonly-queue/', () => {
   it('records like any PR when the Action sends a run order', () => {
     expect(parseReport({ ...base, committedAt: '2026-12-01T06:00:00Z', runOrder: 5, branch: 'gh-readonly-queue/kan-13-x' }).report.queue).toBe(false);
     expect(parseReport({ ...base, committedAt: '2026-12-01T06:00:00Z', branch: 'gh-readonly-queue/main/pr-42-abc' }).report.queue).toBe(true);
+  });
+});
+
+describe('two runs that find the same stale hold', () => {
+  it('only one takes it over; the other waits, so their records never interleave', async () => {
+    state.plain[`recording:${id}`] = 'old-version-hold'; // a bare id from before 2.14
+    const holders = [];
+    const set = kvs.set;
+    kvs.set = async (key, ...rest) => { if (key.startsWith('run:')) holders.push(state.plain[`recording:${id}`]?.id); await new Promise((r) => setTimeout(r, 5)); return set(key, ...rest); };
+    try {
+      await Promise.all([
+        post({ ...base, committedAt: '2026-12-01T06:00:00Z', runOrder: 1 }),
+        post({ ...base, sha: 'c41a5b5', committedAt: '2026-12-01T07:00:00Z', runOrder: 2 }),
+      ]);
+    } finally { kvs.set = set; }
+    const switches = holders.filter((h, i) => i && h !== holders[i - 1]).length;
+    expect(new Set(holders).size).toBe(2);
+    expect(switches).toBe(1);
   });
 });
 

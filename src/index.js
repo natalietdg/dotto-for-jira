@@ -96,13 +96,21 @@ async function holdRecording(id) {
   for (let tries = 0; tries < 10; tries += 1) {
     try { await kvs.set(recordingKey(id), hold, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); return hold.id; }
     catch {
-      // Forge may keep an expired key for up to 48 hours, so a hold left by a crashed run is cleared by its own expiry time.
+      // Forge may keep an expired key for up to 48 hours, so a hold left by a crashed run is taken over once its own time is up.
       const held = await kvs.get(recordingKey(id));
-      if (held && !(held.until > Date.now())) await kvs.delete(recordingKey(id));
-      else await new Promise((done) => setTimeout(done, 500));
+      if (held && !(held.until > Date.now()) && (await tookOver(id, held, hold))) return hold.id;
+      await new Promise((done) => setTimeout(done, 500));
     }
   }
   return null;
+}
+// Only one run takes over a stale hold: a key named after that hold can be created once. Nothing is deleted, so a late
+// run can't remove the new holder's hold. (A hold from before 2.14 is a bare id with no time: it counts as stale.)
+async function tookOver(id, stale, hold) {
+  try { await kvs.set(`${recordingKey(id)}:after:${stale.id ?? stale}`, hold.id, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }); }
+  catch { return false; }
+  await kvs.set(recordingKey(id), hold, { ttl: { value: 1, unit: 'MINUTES' } });
+  return true;
 }
 // A run slower than the minute may find another run holding it by now: only its own hold is freed.
 async function releaseRecording(id, holdId) {
