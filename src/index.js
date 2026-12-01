@@ -15,7 +15,7 @@ const TRIGGER = 'dotto-report';
 const secretKey = (repo) => `ci-secret:${repoId(repo)}`; // one secret per repo, so a repo can only report as itself
 const runKey = (issueKey, id) => `run:${issueKey}:${id}`; // { repo, pr, branch, sha, committedAt, issueKeys, at, breaks }: the latest run of one PR
 const latestKey = (id) => `latest:${id}`; // { issueKeys, committedAt }: the issues this PR names now; an older run on a dropped issue never counts
-const ackKey = (id, breakId) => `ack:${id}:${breakId}`; // one key per acknowledgement, written once, never overwritten
+const ackKey = (id, breakId, issueKeys) => `ack:${id}:${breakId}:${[...issueKeys].sort().join('.')}`; // one per break and set of issues, written once: adding an issue asks again
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': ['application/json'] }, body: JSON.stringify(body) });
 const header = (headers, name) => { const v = headers?.[name] ?? headers?.[name.toLowerCase()]; return Array.isArray(v) ? v[0] : v; };
@@ -34,6 +34,8 @@ async function queryAll(prefix) {
   return out;
 }
 const acksOfRun = async (id) => (await queryAll(`ack:${id}:`)).map((r) => r.value);
+// An acknowledgement counts only while every issue the PR names now was named when it was given (older acks kept no list).
+const acksCovering = (acks, issueKeys) => acks.filter((a) => !a.issueKeys || issueKeys.every((k) => a.issueKeys.includes(k)));
 
 // Issue keys CI found that are real issues, as Jira names them now: a moved issue reports under its new key.
 // Only a 404 means "no such issue". A 429, 5xx or network error is `unanswered`, so callers fail closed.
@@ -68,17 +70,19 @@ export async function report(request) {
   const id = runId(r);
   const [mode, { keys: issueKeys, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), canonicalIssueKeys(r.issueKeys), acksOfRun(id)]);
   if (unanswered.length) return json(503, { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` });
+  const before = await kvs.get(latestKey(id));
+  // An older commit's run that arrives late is refused even when it names other issues than the newer run.
+  if (before && Date.parse(before.committedAt) > Date.parse(r.committedAt)) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
   const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
   // Ordered by commit time, not arrival: an older commit's slower run never replaces a newer commit's.
   if (stored.some((s) => s && Date.parse(s.committedAt) > Date.parse(r.committedAt))) return json(409, { status: 'error', message: 'A run for a newer commit of this PR is already recorded. Re-run the check on the latest commit.' });
-  const result = evaluate(r, { acks, mode, knownIssueKeys: issueKeys });
+  const result = evaluate(r, { acks: acksCovering(acks, issueKeys), mode, knownIssueKeys: issueKeys });
   const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, issueKeys, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
   // Forge keeps up to 240 KiB per value: long "could affect" lists are cut to a few names plus a count before that.
   const fitted = fitRun(run);
   if (!fitted) return json(400, { status: 'error', message: `This PR's ${run.breaks.length} breaking changes are too large to record. Split it, or list planned changes in .dotto/exceptions.json.` });
   await Promise.all(issueKeys.map((k) => kvs.set(runKey(k, id), fitted)));
   // An issue the PR no longer names loses its copy of the run, so nobody acknowledges from there.
-  const before = await kvs.get(latestKey(id));
   await Promise.all((before?.issueKeys ?? []).filter((k) => !issueKeys.includes(k)).map((k) => kvs.delete(runKey(k, id))));
   await kvs.set(latestKey(id), { issueKeys, committedAt: r.committedAt });
   return json(200, result);
@@ -99,7 +103,7 @@ async function issueView(issueKey) {
   const runs = await Promise.all(rows.map(async ({ key, value: run }) => {
     const id = key.slice(`run:${issueKey}:`.length);
     const acks = await acksOfRun(id);
-    return { runId: id, ...run, ...evaluate({ repo: run.repo, issueKeys: run.issueKeys, breaks: run.breaks }, { acks, mode, knownIssueKeys: run.issueKeys }), acks };
+    return { runId: id, ...run, ...evaluate({ repo: run.repo, issueKeys: run.issueKeys, breaks: run.breaks }, { acks: acksCovering(acks, run.issueKeys), mode, knownIssueKeys: run.issueKeys }), acks };
   }));
   return { issueKey, mode, runs: runs.sort((a, b) => b.at.localeCompare(a.at)) };
 }
@@ -133,8 +137,8 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const notEditable = (await Promise.all(stillThere.map(async (k) => ((await canEdit(k)) ? null : k)))).filter(Boolean);
   if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();
-  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
-  try { await kvs.set(ackKey(run.runId, target.id), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
+  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, issueKey, issueKeys: stillThere, by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
+  try { await kvs.set(ackKey(run.runId, target.id, stillThere), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
   // The issue's own history keeps it too, outside app storage.
   const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
   // Every issue the PR names gets the comment, so each one's history shows the sign-off.

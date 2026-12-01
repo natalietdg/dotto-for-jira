@@ -12,7 +12,7 @@ const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['
 
 // "bugfix_kan-13" names KAN-13: a branch-type word joined by "_" is not part of a project key.
 const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|STORY|REFACTOR|DOCS|TEST)_(?=[A-Z])/;
-const withoutBranchType = (key) => key.replace(BRANCH_TYPE, '');
+const withoutBranchType = (key) => { let k = key; while (BRANCH_TYPE.test(k)) k = k.replace(BRANCH_TYPE, ''); return k; }; // feature_bugfix_kan-1 → KAN-1
 
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
 export function issueKeysFrom(branch, subjects) {
@@ -108,7 +108,8 @@ export async function main() {
     total: breaks.length, // Jira refuses a report it would have to cut, rather than pass on part of it
     breaks,
   });
-  const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body });
+  const res = await fetch(env.DOTTO_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', ...signed(body, env.DOTTO_SECRET) }, body, signal: AbortSignal.timeout(60000) })
+    .catch((e) => fail(`Jira didn't answer (${e.cause?.code ?? e.name}), so nothing was checked. Re-run the check.`));
   const reply = replyOf(res.ok, res.status, await res.json().catch(() => ({})));
   for (const b of reply.breaks ?? []) console.log(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`);
   const open = (reply.breaks ?? []).filter((b) => !b.acknowledged);
