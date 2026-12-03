@@ -11,7 +11,7 @@ import { normalRepo } from './setup.js';
 
 const SETTINGS = 'settings'; // { mode: 'block' | 'warn', savedBy, savedAt }
 const REPOS = 'repos'; // [{ repo, createdBy, createdAt }]: the repos that have a CI secret
-const PROJECTS = 'projects'; // [project key]: where acknowledgements may be given; empty means any project
+const PROJECTS = 'projects'; // [project key]: where acknowledgements may be given; empty means the branch key's project
 const SITE_URL = 'site-url'; // this Jira site's address, saved from the admin page so CI can link the issue
 const lastReportKey = (repo) => `last-report:${repoId(repo)}`; // { at, pr, status }: shown in settings as proof the wiring works
 const TRIGGER = 'dotto-report';
@@ -42,6 +42,12 @@ const acksOfRun = async (id) => (await queryAll(`ack:${id}:`)).map((r) => r.valu
 // Matched by key or by Jira's issue id, so an issue moved to another project keeps its acknowledgement.
 const acksCovering = (acks, { issueKeys, issueIdOf = {} }) => acks.filter((a) => issueKeys.every((k) => (a.issueKeys ?? [a.issueKey]).includes(k) || (issueIdOf[k] && (a.issueIds ?? []).includes(issueIdOf[k]))));
 const projectOf = (issueKey) => issueKey.slice(0, issueKey.lastIndexOf('-'));
+// Where a run's acknowledgements count: the admin's projects, else the project of the branch's own key (CI sends branch keys first).
+const ackProjectsOf = (issueKeys, adminProjects) => (adminProjects?.length ? adminProjects : issueKeys.slice(0, 1).map(projectOf));
+// Older acks have no issueId: with one issue in their run, that issue's id is the one.
+const givenOnIssueId = (a) => a.issueId ?? (a.issueIds?.length === 1 ? a.issueIds[0] : undefined);
+// Counts if given in one of `projects`, or on an issue since moved into the run (matched by Jira's issue id).
+const acksInProjects = (acks, projects, { issueKeys, issueIdOf = {} }) => acks.filter((a) => projects.includes(projectOf(a.issueKey)) || issueKeys.some((k) => projects.includes(projectOf(k)) && issueIdOf[k] && issueIdOf[k] === givenOnIssueId(a)));
 
 // Issue keys CI found that are real issues, as Jira names them now: a moved issue reports under its new key.
 // Only a 404 means "no such issue". A 429, 5xx or network error is `unanswered`, so callers fail closed.
@@ -87,11 +93,12 @@ export async function report(request) {
   try { return await recordRun(r, id); } finally { await releaseRecording(id, hold.id); }
 }
 
-// The issues a run may be acknowledged on: real ones, in a project the admin allows (no list means any project).
+// The issues a run may be acknowledged on: real ones, in the run's projects (see ackProjectsOf).
 async function issuesForRun(issueKeys, branchAlternates) {
   const [found, allowed] = await Promise.all([canonicalIssueKeys(issueKeys, branchAlternates), kvs.get(PROJECTS)]);
-  const outsideProjects = allowed?.length ? found.keys.filter((k) => !allowed.includes(projectOf(k))) : [];
-  return { ...found, keys: found.keys.filter((k) => !outsideProjects.includes(k)), outsideProjects };
+  const projects = ackProjectsOf(found.keys, allowed);
+  const outsideProjects = found.keys.filter((k) => !projects.includes(projectOf(k)));
+  return { ...found, keys: found.keys.filter((k) => !outsideProjects.includes(k)), outsideProjects, projects };
 }
 // A link to each issue for the CI log, once an admin has opened Dotto settings on this site.
 const issueLinksOf = async (issueKeys) => { const site = await kvs.get(SITE_URL); return site ? Object.fromEntries(issueKeys.map((k) => [k, `${site}/browse/${k}`])) : {}; };
@@ -99,10 +106,10 @@ const issueLinksOf = async (issueKeys) => { const site = await kvs.get(SITE_URL)
 // A merge queue run names only its commit subjects, so it checks against the issues the PR's own run recorded and stores nothing.
 async function checkQueueRun(r, id) {
   const before = await kvs.get(latestKey(id));
-  const [mode, { keys: issueKeys, issueIdOf, outsideProjects, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), issuesForRun(before?.issueKeys ?? r.issueKeys, before ? null : r.branchAlternates), acksOfRun(id)]);
+  const [mode, { keys: issueKeys, issueIdOf, outsideProjects, projects, unanswered, refused: accessRefused }, acks] = await Promise.all([readMode(), issuesForRun(before?.issueKeys ?? r.issueKeys, before ? null : r.branchAlternates), acksOfRun(id)]);
   if (unanswered.length) return { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` };
   // Judged on the PR's recorded issues: a commit subject's key is not "missing from this site" just because the PR's run didn't name it.
-  return { ...evaluate({ ...r, issueKeys }, { acks: acksCovering(acks, { issueKeys, issueIdOf }), mode, knownIssueKeys: issueKeys, outsideProjects }), issueLinks: await issueLinksOf(issueKeys) };
+  return { ...evaluate({ ...r, issueKeys }, { acks: acksInProjects(acksCovering(acks, { issueKeys, issueIdOf }), projects, { issueKeys, issueIdOf }), mode, knownIssueKeys: issueKeys, outsideProjects }), issueLinks: await issueLinksOf(issueKeys) };
 }
 
 // One run of a PR records at a time: two at once could leave the older one's issues as the PR's latest.
@@ -144,13 +151,13 @@ const isNewerRun = (a, b) => (a.runOrder && b.runOrder ? a.runOrder > b.runOrder
 const NEWER_RECORDED = 'A run for a newer push of this PR is already recorded. Re-run the check on the latest run, or push a new commit.';
 
 async function recordRun(r, id) {
-  const [mode, { keys: issueKeys, issueIdOf, outsideProjects, unanswered, refused: accessRefused }, acks, before] = await Promise.all([readMode(), issuesForRun(r.issueKeys, r.branchAlternates), acksOfRun(id), kvs.get(latestKey(id))]);
+  const [mode, { keys: issueKeys, issueIdOf, outsideProjects, projects, unanswered, refused: accessRefused }, acks, before] = await Promise.all([readMode(), issuesForRun(r.issueKeys, r.branchAlternates), acksOfRun(id), kvs.get(latestKey(id))]);
   if (unanswered.length) return json(503, { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` });
   // An older run that arrives late is refused even when it names other issues than the newer run.
   if (before && isNewerRun(before, r)) return json(409, { status: 'error', message: NEWER_RECORDED });
   const stored = await Promise.all(issueKeys.map((k) => kvs.get(runKey(k, id))));
   if (stored.some((s) => s && isNewerRun(s, r))) return json(409, { status: 'error', message: NEWER_RECORDED });
-  const result = evaluate(r, { acks: acksCovering(acks, { issueKeys, issueIdOf }), mode, knownIssueKeys: issueKeys, outsideProjects });
+  const result = evaluate(r, { acks: acksInProjects(acksCovering(acks, { issueKeys, issueIdOf }), projects, { issueKeys, issueIdOf }), mode, knownIssueKeys: issueKeys, outsideProjects });
   // `mode` is the one this run was judged under, so a later switch doesn't rewrite what CI said.
   const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, runOrder: r.runOrder, trailersRead: r.trailersRead, mode, issueKeys, issueIdOf, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
   // Forge keeps up to 240 KiB per value: long "could affect" lists are cut to a few names plus a count before that.
@@ -175,11 +182,12 @@ const me = async () => { const res = await api.asUser().requestJira(route`/rest/
 
 // One issue's PR runs, each break with its acknowledgement on that PR, whichever of the PR's issues it was given on.
 async function issueView(issueKey) {
-  const [rows, mode] = await Promise.all([queryAll(`run:${issueKey}:`), readMode()]);
+  const [rows, mode, adminProjects] = await Promise.all([queryAll(`run:${issueKey}:`), readMode(), kvs.get(PROJECTS)]);
   const runs = await Promise.all(rows.map(async ({ key, value: run }) => {
     const id = key.slice(`run:${issueKey}:`.length);
     const acks = await acksOfRun(id);
-    return { runId: id, ...run, ...evaluate({ repo: run.repo, issueKeys: run.issueKeys, breaks: run.breaks }, { acks: acksCovering(acks, run), mode: run.mode ?? mode, knownIssueKeys: run.issueKeys }), acks };
+    const counting = acksInProjects(acksCovering(acks, run), ackProjectsOf(run.issueKeys, adminProjects), run);
+    return { runId: id, ...run, ...evaluate({ repo: run.repo, issueKeys: run.issueKeys, breaks: run.breaks }, { acks: counting, mode: run.mode ?? mode, knownIssueKeys: run.issueKeys }), acks };
   }));
   return { issueKey, mode, runs: runs.sort((a, b) => b.at.localeCompare(a.at)) };
 }
@@ -206,6 +214,8 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const run = view.runs.find((r) => r.runId === payload?.runId);
   const target = run?.breaks.find((b) => b.id === payload?.breakId);
   if (!target) return { error: 'That break is no longer in the latest run of this PR.' };
+  const projects = ackProjectsOf(run.issueKeys, allowed);
+  if (!projects.includes(projectOf(issueKey))) return { error: `Acknowledgements on this PR count only in ${projects.join(', ')}, the project of the issue its branch names.` };
   const latest = await kvs.get(latestKey(run.runId));
   if (latest && !latest.issueKeys.includes(issueKey)) return { error: `The latest run of this PR no longer names ${issueKey}. Acknowledge it from an issue the PR names now.` };
   if (target.acknowledged) return { error: 'Already acknowledged.' };
@@ -216,7 +226,7 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   if (notEditable.length) return { error: `This PR also names ${notEditable.join(', ')}, which you can't edit. Someone who can edit every issue it names acknowledges it.` };
   const who = await me();
   // Covers every issue the run names, deleted ones too: the next run's set is a subset, and every live one passed the edit check.
-  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], trailersRead: run.trailersRead === true, mode: run.mode, issueKey, issueKeys: run.issueKeys, issueIds: Object.values(run.issueIdOf ?? {}), by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
+  const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], trailersRead: run.trailersRead === true, mode: run.mode, issueKey, issueId: run.issueIdOf?.[issueKey], issueKeys: run.issueKeys, issueIds: Object.values(run.issueIdOf ?? {}), by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
   try { await kvs.set(ackKey(run.runId, target.id, run.issueKeys), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
   // The issue's own history keeps it too, outside app storage.
   const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;

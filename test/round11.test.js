@@ -65,6 +65,7 @@ describe('issue keys from branches (QA #4, #5, persona M1)', () => {
   });
   it('a key a commit subject names stays even when the branch names a longer real key', async () => {
     state.issues = new Set(['DOCS_PORTAL-12', 'PORTAL-12']);
+    await adminHandler('saveProjects', { payload: { projects: 'DOCS_PORTAL, PORTAL' } }); // two projects, so both keys may hold acknowledgements
     expect(branchAlternatesFrom('docs_portal-12-x', ['PORTAL-12 fix'])).toEqual([]);
     expect(branchAlternatesFrom('docs_portal-12-x', [])).toEqual(['PORTAL-12']);
     const named = await post(run({ branch: 'docs_portal-12-x', issueKeys: ['DOCS_PORTAL-12', 'PORTAL-12'], branchAlternates: [] }));
@@ -114,6 +115,29 @@ describe('where acknowledgements count (persona H3)', () => {
     expect(sandbox.message).toMatch(/SBX-1 is in a project Dotto settings don't accept/);
     expect((await panel('acknowledge', { runId: 'x', breakId: 'y', reason: 'fine' }, 'SBX-1')).error).toMatch(/don't accept acknowledgements in SBX/);
     expect((await post(run({ pr: 44 }))).issueKeys).toEqual(['KAN-13']);
+  });
+  it('with no projects list, an acknowledgement on an issue outside the branch key\'s project does not count', async () => {
+    state.issues.add('SBX-1');
+    const first = await post(run({ issueKeys: ['KAN-13', 'SBX-1'] })); // branch kan-13-x, a commit subject names SBX-1
+    expect(first.issueKeys).toEqual(['KAN-13']);
+    expect((await panel('issueGates', {}, 'SBX-1')).runs).toEqual([]); // no run is kept on SBX-1, so nothing to acknowledge there
+    expect((await post(run({ sha: 'c41a5b5', issueKeys: ['KAN-13', 'SBX-1'] }))).status).toBe('fail');
+    await ackFirstOpen('KAN-13');
+    expect((await post(run({ sha: 'd41a5b5', issueKeys: ['KAN-13', 'SBX-1'] }))).status).toBe('pass');
+  });
+  it('the CSV marks an acknowledgement on an issue outside the run\'s projects', async () => {
+    state.issues.add('SBX-1');
+    await adminHandler('saveProjects', { payload: { projects: 'KAN, SBX' } }); // the run is recorded while SBX holds acknowledgements
+    const breaks = [brk, { ...brk, field: 'total' }];
+    await post(run({ issueKeys: ['KAN-13', 'SBX-1'], breaks }));
+    await ackFirstOpen('SBX-1');
+    await adminHandler('saveProjects', { payload: { projects: '' } }); // back to the default: KAN, the branch key's project
+    const [head, ...rows] = (await panel('evidenceCsv', {})).csv.split('\r\n').map((l) => l.split(','));
+    const col = (name) => head.indexOf(name);
+    expect(rows.find((r) => r[col('acknowledged on')] === 'SBX-1')?.[col('acknowledgement counts')]).toBe('no');
+    expect(rows.some((r) => r[col('acknowledgement counts')] === 'yes')).toBe(false);
+    expect((await ackFirstOpen('SBX-1')).error).toMatch(/count only in KAN/);
+    expect((await post(run({ sha: 'c41a5b5', issueKeys: ['KAN-13', 'SBX-1'], breaks }))).status).toBe('fail');
   });
 });
 

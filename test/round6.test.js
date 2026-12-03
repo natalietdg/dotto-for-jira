@@ -33,11 +33,11 @@ describe('an acknowledgement and the issues it was given with', () => {
     await post({ ...base, committedAt: '2026-11-29T06:00:00Z', issueKeys: ['KAN-13'] });
     const run = (await panel('issueGates', {}, 'KAN-13')).runs[0];
     expect((await panel('acknowledge', { runId: run.runId, breakId: run.breaks[0].id, reason: 'fine' }, 'KAN-13')).error).toBeUndefined();
-    const widened = await post({ ...base, sha: 'c41a5b5', committedAt: '2026-11-29T07:00:00Z', issueKeys: ['KAN-13', 'PAY-5'] });
+    const widened = await post({ ...base, sha: 'c41a5b5', committedAt: '2026-11-29T07:00:00Z', issueKeys: ['KAN-13', 'KAN-14'] });
     expect(widened.status).toBe('fail');
-    const again = (await panel('issueGates', {}, 'PAY-5')).runs[0];
-    expect((await panel('acknowledge', { runId: again.runId, breakId: again.breaks[0].id, reason: 'fine for both' }, 'PAY-5')).error).toBeUndefined();
-    expect((await post({ ...base, sha: 'd41a5b5', committedAt: '2026-11-29T08:00:00Z', issueKeys: ['KAN-13', 'PAY-5'] })).status).toBe('pass');
+    const again = (await panel('issueGates', {}, 'KAN-14')).runs[0];
+    expect((await panel('acknowledge', { runId: again.runId, breakId: again.breaks[0].id, reason: 'fine for both' }, 'KAN-14')).error).toBeUndefined();
+    expect((await post({ ...base, sha: 'd41a5b5', committedAt: '2026-11-29T08:00:00Z', issueKeys: ['KAN-13', 'KAN-14'] })).status).toBe('pass');
   });
   it('given on KAN-13, then the PR names only PAY-5: it no longer passes', async () => {
     await post({ ...base, committedAt: '2026-11-29T06:00:00Z', issueKeys: ['KAN-13'] });

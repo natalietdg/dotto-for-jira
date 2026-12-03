@@ -221,9 +221,9 @@ function modeSection(s: Settings): HTMLElement[] {
 
 function projectsSection(s: Settings): HTMLElement[] {
   const form = el('form', 'repo-form');
-  const input = el('input'); input.type = 'text'; input.value = s.projects.join(', '); input.placeholder = 'Any project · or keys like KAN, PAY'; input.setAttribute('aria-label', 'Projects that hold acknowledgements');
+  const input = el('input'); input.type = 'text'; input.value = s.projects.join(', '); input.placeholder = 'The branch\'s project · or keys like KAN, PAY'; input.setAttribute('aria-label', 'Projects that hold acknowledgements');
   const save = el('button', undefined, 'Save'); save.type = 'submit';
-  const note = el('p', 'note', 'An acknowledgement counts only on an issue in these projects, so a PR author can\'t name a sandbox issue they own and sign off there. Empty means any project.');
+  const note = el('p', 'note', 'An acknowledgement counts only on an issue in these projects, so a PR author can\'t name a sandbox issue they own and sign off there. Empty means the project of the issue in the branch name (or the first issue named).');
   form.append(input, save);
   form.addEventListener('submit', async (e) => {
     e.preventDefault(); save.disabled = true;
@@ -231,7 +231,7 @@ function projectsSection(s: Settings): HTMLElement[] {
     try { res = await call<{ error?: string; projects?: string[] }>('saveProjects', { projects: input.value }); }
     catch { note.textContent = 'Jira didn\'t answer · nothing was saved. Try again.'; return; }
     finally { save.disabled = false; }
-    note.textContent = res.error ?? `Saved · ${res.projects!.length ? res.projects!.join(', ') : 'any project'}`;
+    note.textContent = res.error ?? `Saved · ${res.projects!.length ? res.projects!.join(', ') : 'the branch\'s project'}`;
   });
   return [el('h2', undefined, 'Where acknowledgements count'), form, note];
 }
