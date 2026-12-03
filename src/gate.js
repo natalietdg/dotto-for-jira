@@ -23,19 +23,19 @@ export const runId = (r) => sha256(`run\u0000${runKeyOf(r)}`).slice(0, 24);
 
 // CI signs `timestamp.body` with its repo's secret; a request older than five minutes is refused as a replay.
 // An unknown repo and a wrong secret get the same answer, so the trigger never says which repos are connected.
-export const BAD_SIGNATURE = 'Signature does not match a CI secret for this repo. A Jira admin makes one in Dotto settings.';
-export function verifySignature({ body, timestamp, signature, secret, now = Date.now() }) {
+export const badSignature = (repo) => `No CI secret matches ${repo}. In Jira's Dotto settings, make a secret for exactly that repo and add it in GitHub as DOTTO_SECRET.`;
+export function verifySignature({ repo, body, timestamp, signature, secret, now = Date.now() }) {
   const ts = Number(timestamp);
   if (!Number.isFinite(ts) || Math.abs(now / 1000 - ts) > REPLAY_WINDOW_SECONDS) return 'Timestamp missing or more than 5 minutes off.';
-  if (!secret) return BAD_SIGNATURE;
+  if (!secret) return badSignature(repo);
   const expected = createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');
   const given = String(signature ?? '').replace(/^sha256=/, '');
-  if (!/^[0-9a-f]{64}$/.test(given) || !timingSafeEqual(Buffer.from(given, 'hex'), Buffer.from(expected, 'hex'))) return BAD_SIGNATURE;
+  if (!/^[0-9a-f]{64}$/.test(given) || !timingSafeEqual(Buffer.from(given, 'hex'), Buffer.from(expected, 'hex'))) return badSignature(repo);
   return null;
 }
 
 // "bugfix_kan-13" names KAN-13: a branch-type word joined by "_" is not part of a project key.
-const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|STORY|REFACTOR|DOCS|TEST)_(?=[A-Z])/;
+const BRANCH_TYPE = /^(?:FEATURE|FEAT|BUGFIX|BUG|FIX|HOTFIX|CHORE|RELEASE|TASK|STORY|REFACTOR|DOCS|TEST|BUILD|CI|PERF|STYLE|REVERT)_(?=[A-Z])/;
 export const withoutBranchType = (key) => { let k = key; while (BRANCH_TYPE.test(k)) k = k.replace(BRANCH_TYPE, ''); return k; }; // feature_bugfix_kan-1 → KAN-1
 
 export const MAX_ISSUE_KEYS = 20;
@@ -54,6 +54,9 @@ export function parseReport(raw) {
   const committedAt = text(r.committedAt, 40);
   if (!Number.isFinite(Date.parse(committedAt))) return { error: 'committedAt must be the commit\'s ISO time.' };
   const issueKeys = [...new Set((Array.isArray(r.issueKeys) ? r.issueKeys : []).map((k) => text(k, 40).toUpperCase()).filter((k) => ISSUE_KEY.test(k)))];
+  // The branch key's stripped forms (PORTAL-12 of DOCS_PORTAL-12): only these give way to the whole key. Older Actions don't send it.
+  const branchAlternates = Array.isArray(r.branchAlternates) ? issueKeys.filter((k) => r.branchAlternates.map((a) => text(a, 40).toUpperCase()).includes(k)) : null;
+  const contractFiles = Number.isSafeInteger(r.contractFiles) && r.contractFiles >= 0 ? r.contractFiles : null; // null: an Action too old to count them
   // Refused, never cut: a dropped key would be an issue whose sign-off is never asked for.
   if (issueKeys.length > MAX_ISSUE_KEYS) return { error: `This PR names ${issueKeys.length} issue keys in its branch and commit names; Dotto checks up to ${MAX_ISSUE_KEYS}. Reword the commit subjects or split the PR.` };
   const sent = Array.isArray(r.breaks) ? r.breaks : [];
@@ -80,7 +83,7 @@ export function parseReport(raw) {
   const runOrder = Number.isSafeInteger(r.runOrder) && r.runOrder > 0 ? r.runOrder : null;
   // The branch name only marks a queue run for Actions older than 2.11, which send no runOrder: a PR branch can be named anything.
   const queue = r.queue === true || (!runOrder && QUEUE_BRANCH.test(branch));
-  return { report: { repo, sha, committedAt, runOrder, queue, trailersRead: r.trailersRead === true, pr, branch, issueKeys, breaks } };
+  return { report: { repo, sha, committedAt, runOrder, queue, trailersRead: r.trailersRead === true, pr, branch, issueKeys, branchAlternates, contractFiles, breaks } };
 }
 
 // One break, named the same on every run of its PR: the same change keeps its acknowledgement, a different one asks again.
@@ -97,8 +100,9 @@ export function breakLabel(b) {
 }
 
 // `acks`: [{ breakId, by, byId, at, reason }] given on this PR. Block fails while any break has neither an
-// acknowledgement nor a repo exception; Warn never fails. A break with nowhere to acknowledge it says so.
-export function evaluate(report, { acks = [], mode = 'block', knownIssueKeys = report.issueKeys } = {}) {
+// acknowledgement nor a repo exception; Warn never fails. A break with nowhere to acknowledge it says how to fix that.
+// `outsideProjects`: real issues in projects an admin hasn't allowed to hold acknowledgements.
+export function evaluate(report, { acks = [], mode = 'block', knownIssueKeys = report.issueKeys, outsideProjects = [] } = {}) {
   const ackOf = new Map(acks.map((a) => [a.breakId, a]));
   const breaks = report.breaks.map((b) => {
     const id = breakId(report.repo, b);
@@ -106,13 +110,20 @@ export function evaluate(report, { acks = [], mode = 'block', knownIssueKeys = r
     return { id, label: breakLabel(b), ...b, acknowledged: ack ? { by: ack.by, byId: ack.byId, at: ack.at, reason: ack.reason, sha: ack.sha, on: ack.issueKey } : b.inRepo ? { inRepo: true, reason: b.inRepo } : null };
   });
   const open = breaks.filter((b) => !b.acknowledged);
+  const notBlocking = mode === 'warn' ? ' · warn mode: not blocking' : '';
+  // The scanner matched no contract file, so "no breaking changes" would mean nothing was checked.
+  if (!breaks.length && report.contractFiles === 0) {
+    return { status: mode === 'warn' ? 'warn' : 'fail', mode, issueKeys: knownIssueKeys, breaks, message: `No contract files found, so nothing was checked · add globs to .dotto/config.json on the base branch${notBlocking}` };
+  }
   const status = !open.length ? 'pass' : mode === 'warn' ? 'warn' : 'fail';
-  const notOnSite = (report.issueKeys ?? []).filter((k) => !knownIssueKeys.includes(k));
-  const nowhere = notOnSite.length
-    ? `${notOnSite.join(', ')} ${notOnSite.length === 1 ? 'isn\'t an issue' : 'aren\'t issues'} on this site, so there is nowhere to acknowledge them`
-    : 'no Jira issue key in the branch or commit names, so there is nowhere to acknowledge them';
+  const notOnSite = (report.issueKeys ?? []).filter((k) => !knownIssueKeys.includes(k) && !outsideProjects.includes(k));
+  const nowhere = outsideProjects.length
+    ? `${outsideProjects.join(', ')} ${outsideProjects.length === 1 ? 'is' : 'are'} in a project Dotto settings don't accept acknowledgements from. Name an issue in an allowed project in a commit subject, then push`
+    : notOnSite.length
+      ? `${notOnSite.join(', ')} ${notOnSite.length === 1 ? 'isn\'t an issue' : 'aren\'t issues'} on this site. Check the project key, or name an issue that exists in a commit subject, then push`
+      : 'no Jira issue key in the branch or commit names. Put one in a commit subject (an empty commit works: git commit --allow-empty -m "KAN-13 link issue"), then push';
   const message = !breaks.length ? 'No breaking contract changes.'
     : !open.length ? `${breaks.length} breaking change${breaks.length === 1 ? '' : 's'}, all acknowledged.`
-    : `${open.length} breaking change${open.length === 1 ? '' : 's'} not acknowledged · ${knownIssueKeys.length ? `acknowledge on ${knownIssueKeys.join(', ')}` : nowhere}${mode === 'warn' ? ' · warn mode: not blocking' : ''}`;
+    : `${open.length} breaking change${open.length === 1 ? '' : 's'} not acknowledged · ${knownIssueKeys.length ? `acknowledge on ${knownIssueKeys.join(', ')} in the Contract changes panel (Dotto icon under the issue title)` : nowhere}${notBlocking}`;
   return { status, mode, issueKeys: knownIssueKeys, breaks, message };
 }

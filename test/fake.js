@@ -21,8 +21,11 @@ export const kvs = {
   delete: async (k) => { delete state.plain[k]; },
   getSecret: async (k) => clone(state.secrets[k]),
   setSecret: async (k, v) => { state.secrets[k] = clone(v); },
+  deleteSecret: async (k) => { delete state.secrets[k]; },
 };
 export const WhereConditions = { beginsWith: (prefix) => ({ prefix }) };
+// Jira's issue id stays the same when an issue moves: the id of NEW-1 moved from KAN-13 is KAN-13's.
+const issueIdOf = (key) => `id-${Object.keys(state.moved).find((from) => state.moved[from] === key) ?? key}`;
 const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const notFound = { ok: false, status: 404, json: async () => ({}) };
 function jira(path, init) {
@@ -31,7 +34,7 @@ function jira(path, init) {
   const issue = path.match(/^\/rest\/api\/3\/issue\/([^?/]+)/);
   if (issue && (state.busyIssues ?? []).includes(issue[1])) return { ok: false, status: 429, json: async () => ({}) }; // busyIssues: Jira rate-limits these
   if (issue && (state.refusedIssues ?? []).includes(issue[1])) return { ok: false, status: 403, json: async () => ({}) }; // refusedIssues: the app lost access
-  if (issue) { const key = state.moved[issue[1]] ?? issue[1]; return state.issues.has(key) ? ok({ key }) : notFound; }
+  if (issue) { const key = state.moved[issue[1]] ?? issue[1]; return state.issues.has(key) ? ok({ key, id: issueIdOf(key) }) : notFound; }
   if (path.startsWith('/rest/api/3/mypermissions')) return ok({ permissions: { EDIT_ISSUES: { havePermission: state.canEdit && !(state.cannotEdit ?? []).includes(new URLSearchParams(path.split('?')[1]).get('issueKey')) }, // cannotEdit: issues this viewer can't edit
      ADMINISTER: { havePermission: state.admin } } });
   if (path === '/rest/api/3/myself') return ok(state.me);

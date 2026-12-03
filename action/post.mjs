@@ -2,7 +2,7 @@
 // Needs drift.json and graph.json written by this run's `dotto crawl` and `dotto scan`, and DOTTO_SCAN_EXIT from scan.
 import { createHash, createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { withoutBranchType } from '../src/gate.js';
 
 // Keys like KAN-13 or kan-13, between any non-alphanumerics: feature/kan-13-x, KAN-13_fix, MY_PROJ-7.
@@ -13,10 +13,17 @@ const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['
 
 // Issue keys from the branch name and the PR's commit subjects only: never from code or descriptions.
 const keysIn = (s) => [...String(s ?? '').matchAll(ISSUE_KEY)].map((m) => m[1].toUpperCase());
+// Agent branches like claude/issue-42-… name a GitHub issue, not a Jira one.
+const keysInBranch = (branch) => keysIn(branch).filter((k) => !/^ISSUE-\d+$/.test(k));
 export function issueKeysFrom(branch, subjects) {
   // A branch key is sent whole and without its type word: Jira keeps whichever exists (DOCS_PORTAL-12 is a real key).
-  const fromBranch = keysIn(branch).flatMap((k) => [k, withoutBranchType(k)]);
+  const fromBranch = keysInBranch(branch).flatMap((k) => [k, withoutBranchType(k)]);
   return [...new Set([...fromBranch, ...subjects.flatMap(keysIn)])].filter((k) => !NOT_KEYS.has(k));
+}
+// The stripped forms only the branch produced: Jira drops these when the whole key is real, never a key a commit subject names.
+export function branchAlternatesFrom(branch, subjects) {
+  const named = new Set([...keysInBranch(branch), ...subjects.flatMap(keysIn)]);
+  return [...new Set(keysInBranch(branch).map(withoutBranchType))].filter((k) => !named.has(k));
 }
 
 // Only a 200 carrying a Dotto status is read as one: a gateway error, a crash or an empty reply becomes an error, which fails.
@@ -60,6 +67,13 @@ export function breaksFrom(drift, graph, exceptions = [], agentFiles = new Map()
   });
 }
 
+// The scanner reads its include list from .dotto/config.json in the checkout: the base branch's copy, or none, never the PR's.
+const CONFIG = '.dotto/config.json';
+export function useBaseConfig(base) {
+  if (git('ls-tree', '--name-only', base, '--', CONFIG)) { mkdirSync('.dotto', { recursive: true }); writeFileSync(CONFIG, git('show', `${base}:${CONFIG}`)); }
+  else rmSync(CONFIG, { force: true });
+}
+
 // .dotto/exceptions.json as it is at the base: none is fine, an unreadable one is warned about and counts as none.
 export function exceptionsAt(base) {
   const path = '.dotto/exceptions.json';
@@ -79,7 +93,8 @@ export function prOfRun(event, refName) {
 }
 
 export const signed = (body, secret, ts = Math.floor(Date.now() / 1000)) => ({ 'x-dotto-timestamp': String(ts), 'x-dotto-signature': `sha256=${createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex')}` });
-const fail = (message) => { console.log(`::error::Dotto · ${message}`); process.exit(1); };
+const ANNOTATION = 'title=Dotto contract check'; // GitHub shows this title on the checks page
+const fail = (message) => { console.log(`::error ${ANNOTATION}::Dotto · ${message}`); process.exit(1); };
 
 // Agent names a commit declares in its trailer block. Self-reported: a commit without one says nothing either way.
 const TRAILER = /^(co-authored-by|assisted-by|generated-by|made-with):[ \t]*(.+)$/gim; // Cursor writes "Made-with: Cursor"
@@ -88,6 +103,7 @@ const TRAILER = /^(co-authored-by|assisted-by|generated-by|made-with):[ \t]*(.+)
 const AGENT_ADDRESSES = { 'noreply@anthropic.com': 'Claude', 'copilot@github.com': 'Copilot', 'cursoragent@cursor.com': 'Cursor', 'noreply@openai.com': 'Codex', 'noreply@aider.chat': 'Aider', 'aider@aider.chat': 'Aider' };
 const AGENT_LOGINS = { copilot: 'Copilot', 'devin-ai-integration[bot]': 'Devin', 'google-labs-jules[bot]': 'Jules', 'gemini-code-assist[bot]': 'Gemini' }; // GitHub reserves the Copilot login for its bot
 const GITHUB_NOREPLY = /^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$/i;
+const AGENT_NAMES = new Map([...Object.values(AGENT_ADDRESSES), ...Object.values(AGENT_LOGINS)].map((n) => [n.toLowerCase(), n]));
 const BIDI = /[‎‏‪-‮⁦-⁩]/g; // a right-to-left override could make one name read as another
 // A co-author counts as an agent by its address, never its name alone: "Claude Smith <claude.smith@acme.com>" is a person.
 export function agentCoAuthor(email) {
@@ -103,8 +119,8 @@ export function agentsInMessage(message) {
     const email = (/<([^>]*)>/.exec(value)?.[1] ?? '').trim();
     const name = value.replace(/<[^>]*>/g, '').replace(BIDI, '').trim().slice(0, 60);
     if (!name) return [];
-    if (kind.toLowerCase() !== 'co-authored-by') return [name]; // Assisted-by, Generated-by and Made-with are a declaration, kept as written
-    const agent = agentCoAuthor(email);
+    // With an address, by the address alone; Assisted-by, Generated-by and Made-with without one count only as a known agent's name.
+    const agent = email ? agentCoAuthor(email) : kind.toLowerCase() === 'co-authored-by' ? null : AGENT_NAMES.get(name.toLowerCase());
     return agent ? [agent] : [];
   }))];
 }
@@ -132,6 +148,22 @@ function agentsByFileOrNone(base) {
   try { return agentsByFile(base); } catch (e) { console.log(`::warning::Dotto · couldn't read commit trailers (${e.code ?? e.message}), so no agent names were sent.`); return null; }
 }
 
+// The contract files the scanner read, from graph.json's nodes (ids start `file:`); null when graph.json has no node list.
+export function contractFilesIn(graph) {
+  if (!graph.nodes || typeof graph.nodes !== 'object') return null;
+  return [...new Set(Object.entries(graph.nodes).map(([id, n]) => n?.filePath ?? id.split(':')[0]))].sort();
+}
+const listed = (items, max = 5) => `${items.slice(0, max).join(', ')}${items.length > max ? ` (+${items.length - max} more)` : ''}`;
+
+// A Markdown table for the check's summary page: what broke, what it could affect, and where to acknowledge.
+export function jobSummary(reply) {
+  const cell = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|'); // `number | null` keeps its bar, escaped for the table
+  const rows = (reply.breaks ?? []).map((b) => `| \`${cell(b.label)}\` | ${cell(b.affects?.join(', ')) || '·'} | ${b.acknowledged ? (b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${cell(b.acknowledged.by)}`) : 'open'} |`);
+  const links = Object.entries(reply.issueLinks ?? {}).map(([k, url]) => `[${k}](${url})`);
+  return [`### Dotto · ${cell(reply.message)}`, '', ...(rows.length ? ['| Change | Could affect | Status |', '| --- | --- | --- |', ...rows, ''] : []),
+    ...(links.length && rows.some((r) => r.endsWith('| open |')) ? [`Acknowledge on ${links.join(', ')}`] : [])].join('\n');
+}
+
 // Run by run.mjs, which always calls it: no check on how node was started (spaces, symlinks, Windows paths).
 export async function main() {
   const env = process.env;
@@ -141,7 +173,7 @@ export async function main() {
     // Fails rather than passes: a required check that checked nothing must not show green.
     if (fork) fail('not checked: GitHub gives no secrets to pull requests from forks. A maintainer pushes the branch to this repo and opens the PR from there to check it.');
     if (env.GITHUB_ACTOR === 'dependabot[bot]') fail('not checked: GitHub gives Dependabot pull requests no Actions secrets. Add DOTTO_URL and DOTTO_SECRET as Dependabot secrets.');
-    fail('Set DOTTO_URL and DOTTO_SECRET from Jira Settings → Apps → Dotto settings.');
+    fail('Set DOTTO_URL and DOTTO_SECRET from Jira Settings → Apps → Dotto settings. In GitHub: repo Settings → Secrets and variables → Actions → New repository secret.');
   }
   const base = env.DOTTO_BASE;
   if (!base || /^0+$/.test(base)) fail('No base commit to compare against. Run on pull_request or merge_group, or pass `base`.');
@@ -155,13 +187,18 @@ export async function main() {
   const branch = env.GITHUB_HEAD_REF || env.GITHUB_REF_NAME || git('rev-parse', '--abbrev-ref', 'HEAD');
   const pr = prOfRun(event, env.GITHUB_REF_NAME);
   const agentFiles = agentsByFileOrNone(base);
-  const breaks = breaksFrom(drift, readJson('graph.json', { edges: {} }), exceptions, agentFiles ?? new Map());
+  const graph = readJson('graph.json', { edges: {} });
+  const breaks = breaksFrom(drift, graph, exceptions, agentFiles ?? new Map());
+  const contractFiles = contractFilesIn(graph);
+  const branchForKeys = event.merge_group ? '' : branch; // a queue ref's "pr-42" is not an issue key
   const body = JSON.stringify({
     repo: env.GITHUB_REPOSITORY, sha: event.pull_request?.head?.sha ?? head, committedAt: git('show', '-s', '--format=%cI', 'HEAD'), pr, branch,
     runOrder: Number(env.GITHUB_RUN_ID) || undefined, // a new push gets a higher id, a re-run keeps its own
     queue: Boolean(event.merge_group), // a queue run checks against the PR's record and never changes it
     trailersRead: agentFiles !== null, // lets Jira say "none declared" only when the trailers were actually read
-    issueKeys: issueKeysFrom(event.merge_group ? '' : branch, subjects), // a queue ref's "pr-42" is not an issue key
+    issueKeys: issueKeysFrom(branchForKeys, subjects),
+    branchAlternates: branchAlternatesFrom(branchForKeys, subjects),
+    contractFiles: contractFiles?.length, // 0 tells Jira nothing was scanned, so an empty scan never reads as "no breaking changes"
     total: breaks.length, // Jira refuses a report it would have to cut, rather than pass on part of it
     breaks,
   });
@@ -169,9 +206,13 @@ export async function main() {
     .catch((e) => fail(`Jira didn't answer (${e.cause?.code ?? e.name}), so nothing was checked. Re-run the check.`));
   const reply = replyOf(res.ok, res.status, await res.json().catch(() => ({})));
   const line = (v) => String(v ?? '').replace(/[\r\n]+/g, ' '); // stored text (labels, older reasons) is printed on one line, so it can't start a workflow command
+  const failed = reply.status === 'fail' || reply.status === 'error';
+  const links = Object.values(reply.issueLinks ?? {});
+  console.log(`${failed ? `::error ${ANNOTATION}::` : reply.status === 'warn' ? `::warning ${ANNOTATION}::` : ''}Dotto · ${line(reply.message)}${links.length && reply.status !== 'pass' ? ` → ${links.join(' ')}` : ''}`);
+  if (contractFiles) console.log(`Scanned ${contractFiles.length} contract file${contractFiles.length === 1 ? '' : 's'}, using .dotto/config.json from the base branch or the scanner's defaults${contractFiles.length ? `: ${listed(contractFiles)}` : ''}`);
   for (const b of reply.breaks ?? []) console.log(line(`${b.acknowledged ? '✓' : '✗'} ${b.label}${b.affects?.length ? ` · could affect ${b.affects.join(', ')}` : ''}${b.agents?.length ? ` · commit trailers name: ${b.agents.join(', ')} (${b.agentCommit})` : ''}${b.acknowledged ? ` · ${b.acknowledged.inRepo ? 'approved in the repo' : `acknowledged by ${b.acknowledged.by}`}: ${b.acknowledged.reason}` : ''}`));
   const open = (reply.breaks ?? []).filter((b) => !b.acknowledged);
-  if (open.length) console.log(`To approve a planned change, add to .dotto/exceptions.json on the base branch:\n${JSON.stringify(open.map((b) => ({ schema: b.schema, field: b.field, kind: b.kind, to: b.to, reason: '…' })), null, 2)}`);
-  console.log(`${reply.status === 'fail' || reply.status === 'error' ? '::error::' : reply.status === 'warn' ? '::warning::' : ''}Dotto · ${line(reply.message)}`);
-  process.exit(reply.status === 'fail' || reply.status === 'error' ? 1 : 0); // an error fails too: a check that can't ask Jira never passes
+  if (open.length) console.log(`::group::Planned change? Approve it in the repo instead\nAdd to .dotto/exceptions.json on the base branch:\n${JSON.stringify(open.map((b) => ({ schema: b.schema, field: b.field, kind: b.kind, to: b.to, reason: '…' })), null, 2)}\n::endgroup::`);
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${jobSummary(reply)}\n`);
+  process.exit(failed ? 1 : 0); // an error fails too: a check that can't ask Jira never passes
 }

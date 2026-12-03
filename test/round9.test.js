@@ -16,10 +16,10 @@ const { repoId, parseReport } = await import('../src/gate.js');
 const { agentsInMessage, agentsByFile, breaksFrom } = await import('../action/post.mjs');
 
 describe('agent names in a commit message', () => {
-  it('keeps known agents from Co-Authored-By by short name, and Assisted-by / Generated-by as written', () => {
+  it('keeps known agents from Co-Authored-By by short name; Assisted-by / Generated-by only when they name a known agent (round 31 QA #3)', () => {
     expect(agentsInMessage('Fix\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>')).toEqual(['Claude']);
     expect(agentsInMessage('Fix\n\nco-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>\nCo-authored-by: Mei Tan <mei@acme.com>')).toEqual(['Copilot']);
-    expect(agentsInMessage('Fix\n\nAssisted-by: AcmeBot 2\nGenerated-by: in-house agent')).toEqual(['AcmeBot 2', 'in-house agent']);
+    expect(agentsInMessage('Fix\n\nAssisted-by: AcmeBot 2\nGenerated-by: in-house agent')).toEqual([]);
     expect(agentsInMessage('Fix: the claude config\n\nNo trailers here')).toEqual([]);
   });
 });

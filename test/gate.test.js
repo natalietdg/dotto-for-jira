@@ -7,7 +7,7 @@ vi.mock('@forge/api', () => forgeApi);
 vi.mock('@forge/resolver', () => ({ default: FakeResolver }));
 
 const { report, handler, adminHandler } = await import('../src/index.js');
-const { BAD_SIGNATURE, breakId, breakLabel, evaluate, parseReport, repoId, verifySignature } = await import('../src/gate.js');
+const { badSignature, breakId, breakLabel, evaluate, parseReport, repoId, verifySignature } = await import('../src/gate.js');
 const { normalRepo } = await import('../src/setup.js');
 
 const SECRET = 'a'.repeat(64);
@@ -32,13 +32,13 @@ describe('the signed report from CI', () => {
     expect((await post(run(), sign(body, undefined, 'b'.repeat(64)))).code).toBe(401);
     expect((await post(run(), sign(body, Math.floor(Date.now() / 1000) - 301))).message).toMatch(/5 minutes/);
     expect((await post(run(), { 'x-dotto-timestamp': [String(Math.floor(Date.now() / 1000))], 'x-dotto-signature': ['é'.repeat(64)] })).code).toBe(401);
-    expect((await post(run({ repo: 'acme/other' }))).message).toBe(BAD_SIGNATURE);
+    expect((await post(run({ repo: 'acme/other' }))).message).toBe(badSignature('acme/other'));
   });
   it('an unknown repo and a wrong secret get the same 401, so the trigger never says which repos are connected', async () => {
     const unknown = await post(run({ repo: 'acme/other' }));
     const wrong = await post(run(), sign(JSON.stringify(run()), undefined, 'b'.repeat(64)));
-    expect([unknown.code, unknown.message]).toEqual([401, BAD_SIGNATURE]);
-    expect([wrong.code, wrong.message]).toEqual([401, BAD_SIGNATURE]);
+    expect([unknown.code, unknown.message]).toEqual([401, badSignature('acme/other')]); // names only the repo the request itself sent
+    expect([wrong.code, wrong.message]).toEqual([401, badSignature('acme/payments')]);
   });
   it('repo names ignore case: a secret made for Acme/Payments signs reports from acme/payments, and runs and breaks match', async () => {
     reset();
@@ -99,7 +99,7 @@ describe('block or warn', () => {
   it('Block (the default) fails until each break is acknowledged on the issue, then the re-run passes, and the issue gets a comment', async () => {
     const first = await post(run());
     expect(first).toMatchObject({ status: 'fail', mode: 'block' });
-    expect(first.message).toBe('1 breaking change not acknowledged · acknowledge on KAN-13');
+    expect(first.message).toBe('1 breaking change not acknowledged · acknowledge on KAN-13 in the Contract changes panel (Dotto icon under the issue title)');
     const view = await ackFirstOpen('Clients already handle null; release note in 2.4.1');
     expect(view.runs[0].breaks[0].acknowledged).toMatchObject({ by: 'Wei Jie', byId: 'weijie', reason: 'Clients already handle null; release note in 2.4.1' });
     expect(state.comments).toEqual([{ issueKey: 'KAN-13', text: 'Dotto · Wei Jie acknowledged OrderDto.price · number → number | null in acme/payments PR #42 at b41a5b5: Clients already handle null; release note in 2.4.1' }]);
@@ -148,7 +148,7 @@ describe('block or warn', () => {
     expect((await post(run({ issueKeys: [] }))).message).toMatch(/no Jira issue key in the branch or commit names/);
   });
   it('a key that is not an issue on this site is named, not reported as missing', async () => {
-    expect((await post(run({ issueKeys: ['ABC-99'] }))).message).toBe('1 breaking change not acknowledged · ABC-99 isn\'t an issue on this site, so there is nowhere to acknowledge them');
+    expect((await post(run({ issueKeys: ['ABC-99'] }))).message).toBe('1 breaking change not acknowledged · ABC-99 isn\'t an issue on this site. Check the project key, or name an issue that exists in a commit subject, then push');
     expect((await post(run({ issueKeys: ['ABC-99', 'ABC-100'] }))).message).toMatch(/ABC-99, ABC-100 aren't issues on this site/);
   });
   it('no breaking change passes in either mode', async () => {
@@ -176,7 +176,7 @@ describe('who acknowledges, and the record', () => {
     const { csv, name } = await panel('evidenceCsv');
     expect(name).toBe('dotto-KAN-13.csv');
     const [head, row] = csv.split('\r\n');
-    expect(head).toBe('issue,repo,pr,commit,break,could affect,acknowledged by,account id,acknowledged at,acknowledged at commit,acknowledged on,reason,reported at,in latest run,acknowledgement counts,agent named in commit trailers');
+    expect(head).toBe('issue,repo,pr,commit,break,could affect,acknowledged by,account id,acknowledged at,acknowledged at commit,acknowledged on,reason,reported at,mode at run,in latest run,acknowledgement counts,agent named in commit trailers');
     expect(row).toMatch(/^KAN-13,acme\/payments,42,b41a5b5,OrderDto\.price · number → number \| null,"CheckoutService; InvoiceService",Wei Jie,weijie,[^,]+,b41a5b5,/);
     expect(row).toContain(`"'=HYPERLINK(""x"")"`);
     expect(row.endsWith(',no,no,not checked')).toBe(true);
@@ -210,7 +210,7 @@ describe('settings', () => {
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     await adminHandler('newSecret', { payload: { repo: 'https://github.com/Acme/Web' } });
     expect((await adminHandler('settings', {})).repos.map((r) => r.repo)).toEqual(['acme/web']); // one entry, not two
-    expect(verifySignature({ body: '{}', timestamp: '1', signature: 'x', secret, now: 1000 })).toBe(BAD_SIGNATURE);
+    expect(verifySignature({ repo: 'acme/web', body: '{}', timestamp: '1', signature: 'x', secret, now: 1000 })).toBe(badSignature('acme/web'));
   });
   it('the settings page names a repo exactly as the server does, so the replace guard sees URLs and other casing', () => {
     for (const input of ['acme/payments', ' Acme/Payments ', 'https://github.com/acme/payments', 'https://github.com/ACME/payments.git', 'https://github.com/acme/payments/']) expect(normalRepo(input)).toBe('acme/payments');

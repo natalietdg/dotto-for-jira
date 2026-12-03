@@ -36,7 +36,7 @@ describe('who counts as an agent', () => {
     expect(agentsInMessage('Co-authored-by: Claude <noreply@anthropic.com>')).toEqual([]);
   });
   it('drops right-to-left controls that could make one name read as another', () => {
-    expect(agentsInMessage('Fix\n\nAssisted-by: ‮edualc')).toEqual(['edualc']);
+    expect(agentsInMessage('Fix\n\nAssisted-by: ‮Claude')).toEqual(['Claude']);
   });
 });
 

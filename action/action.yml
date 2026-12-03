@@ -16,18 +16,21 @@ runs:
   steps:
     # Inputs reach the shell as environment variables, never pasted into the script.
     # The scanner is pinned here, not an input, so a workflow can't swap in a scanner that finds nothing.
-    - name: Scan for breaking contract changes
+    - name: Find breaking contract changes
       shell: bash
       env:
         DOTTO_PKG: '@natalietdg/dotto@1.1.5'
         DOTTO_BASE: ${{ inputs.base }}
       run: |
         rm -f drift.json graph.json
-        npx -y "$DOTTO_PKG" crawl || { echo "DOTTO_SCAN_EXIT=2" >> "$GITHUB_ENV"; exit 0; }
+        echo "::group::Dotto scanner output"
+        node "$GITHUB_ACTION_PATH/base-config.mjs" || { echo "::endgroup::"; echo "DOTTO_SCAN_EXIT=2" >> "$GITHUB_ENV"; exit 0; }
+        npx -y "$DOTTO_PKG" crawl || { echo "::endgroup::"; echo "DOTTO_SCAN_EXIT=2" >> "$GITHUB_ENV"; exit 0; }
         set +e
         npx -y "$DOTTO_PKG" scan --base "$DOTTO_BASE"
         echo "DOTTO_SCAN_EXIT=$?" >> "$GITHUB_ENV"
-    - name: Ask Jira
+        echo "::endgroup::"
+    - name: Check acknowledgements in Jira
       shell: bash
       env:
         DOTTO_URL: ${{ inputs.url }}

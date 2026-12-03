@@ -99,7 +99,7 @@ describe('the check, end to end', () => {
     const first = await runAction();
     expect(first.code).toBe(1);
     expect(first.out).toContain('✗ OrderDto.price · number → number | null · could affect CheckoutRequest, Cart');
-    expect(first.out).toContain('::error::Dotto · 1 breaking change not acknowledged · acknowledge on KAN-13');
+    expect(first.out).toContain('::error title=Dotto contract check::Dotto · 1 breaking change not acknowledged · acknowledge on KAN-13');
     const [run] = (await handler('issueGates', { context: { extension: { issue: { key: 'KAN-13' } } } })).runs;
     await handler('acknowledge', { payload: { runId: run.runId, breakId: run.breaks[0].id, reason: 'Clients handle null since 2.3' }, context: { extension: { issue: { key: 'KAN-13' } } } });
     const second = await runAction();
@@ -109,14 +109,14 @@ describe('the check, end to end', () => {
     await adminHandler('saveMode', { payload: { mode: 'warn' } });
     const warned = await runAction();
     expect(warned.code).toBe(0);
-    expect(warned.out).toContain('::warning::Dotto · 1 breaking change not acknowledged');
+    expect(warned.out).toContain('::warning title=Dotto contract check::Dotto · 1 breaking change not acknowledged');
   });
   it('runs from a path with a space, through a symlink: it never exits 0 having sent nothing', async () => {
     const odd = join(mkdtempSync(join(tmpdir(), 'dotto path ')), 'linked action');
     symlinkSync(ACTION, odd);
     const res = await runAction({}, join(odd, 'run.mjs'));
     expect(res.code).toBe(1);
-    expect(res.out).toContain('::error::Dotto · 1 breaking change not acknowledged · acknowledge on KAN-13');
+    expect(res.out).toContain('::error title=Dotto contract check::Dotto · 1 breaking change not acknowledged · acknowledge on KAN-13');
   });
   it('sends the head commit\'s time, so Jira orders runs by commit, not arrival', async () => {
     await runAction();
@@ -137,18 +137,18 @@ describe('the check, end to end', () => {
     writeFileSync(join(repo, 'drift.json'), JSON.stringify({ ...many, headCommit: head }));
     const res = await runAction();
     expect(res.code).toBe(1);
-    expect(res.out).toContain('::error::Dotto · This PR has 201 breaking changes; Dotto checks up to 200');
+    expect(res.out).toContain('::error title=Dotto contract check::Dotto · This PR has 201 breaking changes; Dotto checks up to 200');
   });
   it('a Dependabot PR with no secrets fails with how to fix it; anyone else without secrets fails', async () => {
     const bot = await runAction({ DOTTO_SECRET: '', GITHUB_ACTOR: 'dependabot[bot]' });
     expect(bot.code).toBe(1);
-    expect(bot.out).toContain('::error::Dotto · not checked: GitHub gives Dependabot pull requests no Actions secrets');
+    expect(bot.out).toContain('::error title=Dotto contract check::Dotto · not checked: GitHub gives Dependabot pull requests no Actions secrets');
     const person = await runAction({ DOTTO_SECRET: '', GITHUB_ACTOR: 'mei' });
     expect(person.code).toBe(1);
-    expect(person.out).toContain('::error::Dotto · Set DOTTO_URL and DOTTO_SECRET');
+    expect(person.out).toContain('::error title=Dotto contract check::Dotto · Set DOTTO_URL and DOTTO_SECRET');
   });
   it('a crashed, missing or stale scan fails the check instead of passing it', async () => {
-    expect((await runAction({ DOTTO_SCAN_EXIT: '2' })).out).toContain('::error::Dotto · dotto scan failed');
+    expect((await runAction({ DOTTO_SCAN_EXIT: '2' })).out).toContain('::error title=Dotto contract check::Dotto · dotto scan failed');
     writeDrift('0'.repeat(40));
     const stale = await runAction();
     expect(stale.code).toBe(1);
@@ -161,13 +161,13 @@ describe('the check, end to end', () => {
     writeFileSync(join(repo, '..', 'fork-event.json'), JSON.stringify({ pull_request: { number: 7, head: { repo: { fork: true } } } }));
     const res = await runAction({ DOTTO_SECRET: '', GITHUB_EVENT_PATH: join(repo, '..', 'fork-event.json') });
     expect(res.code).toBe(1);
-    expect(res.out).toContain('::error::Dotto · not checked: GitHub gives no secrets to pull requests from forks');
+    expect(res.out).toContain('::error title=Dotto contract check::Dotto · not checked: GitHub gives no secrets to pull requests from forks');
   });
   it('a wrong secret fails the check instead of passing it', async () => {
     state.secrets[`ci-secret:${repoId('acme/payments')}`] = 'd'.repeat(64);
     const res = await runAction();
     expect(res.code).toBe(1);
-    expect(res.out).toContain('::error::Dotto · Signature does not match');
+    expect(res.out).toContain('::error title=Dotto contract check::Dotto · No CI secret matches acme/payments');
   });
   it('the exceptions file counts only as it is at the PR base: a PR cannot approve its own break', async () => {
     mkdirSync(join(repo, '.dotto'), { recursive: true });
@@ -178,7 +178,7 @@ describe('the check, end to end', () => {
     const res = await runAction({ DOTTO_BASE: base });
     expect(res.code).toBe(0);
     expect(res.out).toContain('approved in the repo: v3 migration');
-    expect(res.out).not.toContain('::warning::');
+    expect(res.out).not.toContain('::warning');
   });
   it('warns when the exceptions file at the base is not JSON or not a list, and applies none', async () => {
     const broken = await runAction({ DOTTO_BASE: commitExceptionsOnMain('{ not json') });

@@ -22,6 +22,3 @@ jobs:
           url: \${{ secrets.DOTTO_URL }}
           secret: \${{ secrets.DOTTO_SECRET }}`;
 
-// One entry approves one exact change: schema, field, kind and the new type must all match; "from" narrows it further.
-export const EXCEPTION_EXAMPLE = `[{ "schema": "OrderDto", "field": "price", "kind": "field_type_changed",
-   "from": "number", "to": "number | null", "reason": "Clients handle null since 2.3" }]`;
