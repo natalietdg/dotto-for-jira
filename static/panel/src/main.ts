@@ -5,11 +5,12 @@ import './panel.css';
 import { evidenceCsv } from '../../../src/csv.js';
 // @ts-ignore: plain JS shared with the Forge function
 import { WORKFLOW, normalRepo } from '../../../src/setup.js';
+import { checkAnswered, latestAnswer, openIn, waitingOnSomeone } from './runState';
 
 type Mode = 'block' | 'warn';
 type Ack = { by?: string; byId?: string; at?: string; sha?: string; reason: string; inRepo?: boolean };
-type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; agents?: string[]; agentCommit?: string; acknowledged: Ack | null };
-type Run = { runId: string; repo: string; sha: string; pr: number | null; branch: string; issueKeys: string[]; at: string; mode?: Mode; status: 'pass' | 'warn' | 'fail'; breaks: Break[] };
+type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; agents?: string[]; agentCommit?: string; foundAt?: string; acknowledged: Ack | null };
+type Run = { runId: string; repo: string; sha: string; pr: number | null; branch: string; issueKeys: string[]; at: string; mode?: Mode; status: 'pass' | 'warn' | 'fail'; checked?: { status: 'pass' | 'warn' | 'fail'; at: string }; breaks: Break[] };
 type IssueView = { issueKey: string; mode: Mode; runs: Run[]; canAcknowledge: boolean; error?: string };
 type LastReport = { at: string; pr: number | null; status: 'pass' | 'warn' | 'fail' };
 type RepoSecret = { repo: string; createdBy: string; createdAt: string; lastReport?: LastReport | null };
@@ -25,16 +26,18 @@ const when = (iso: string): string => { const d = new Date(iso); return `${d.get
 const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
 const external = (href: string, text: string, cls?: string): HTMLAnchorElement => { const a = el('a', cls, text); a.href = href; a.target = '_blank'; a.rel = 'noopener'; return a; };
 const checksUrl = (r: Run): string => `https://github.com/${r.repo}/pull/${r.pr}/checks`; // GitHub re-runs only from its own page
+const prUrl = (r: Run): string => (r.pr ? `https://github.com/${r.repo}/pull/${r.pr}` : `https://github.com/${r.repo}/tree/${encodeURIComponent(r.branch)}`);
+const commitUrl = (r: Run, sha: string): string => `https://github.com/${r.repo}/commit/${sha}`;
 
 // ---- Demo data: one PR on KAN-13, two breaks, one acknowledged. Actions change it in place.
 const DEMO_ISSUE: IssueView = { issueKey: 'KAN-13', mode: 'block', canAcknowledge: true, runs: [{
-  runId: 'r1', repo: 'acme/payments', sha: 'b41a5b5', pr: 42, branch: 'KAN-13-nullable-price', issueKeys: ['KAN-13'], at: '2026-11-29T06:05:00.000Z', mode: 'block', status: 'fail', breaks: [
-    { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], agents: ['Claude'], agentCommit: 'b41a5b5', acknowledged: null },
+  runId: 'r1', repo: 'acme/payments', sha: 'b41a5b5', pr: 42, branch: 'KAN-13-nullable-price', issueKeys: ['KAN-13'], at: '2026-11-29T06:05:00.000Z', mode: 'block', status: 'fail', checked: { status: 'fail', at: '2026-11-29T06:05:00.000Z' }, breaks: [
+    { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], agents: ['Claude'], agentCommit: 'b41a5b5', foundAt: '2026-11-29T06:05:00.000Z', acknowledged: null },
     { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', byId: 'mei', at: '2026-11-29T06:20:00.000Z', sha: 'b41a5b5', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
   ] }] };
 const DEMO_SETTINGS: Settings = { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', projects: [], repos: [{ repo: 'acme/payments', createdBy: 'Dana Ong', createdAt: '2026-11-28T09:05:00.000Z', lastReport: { at: '2026-11-29T06:05:00.000Z', pr: 42, status: 'fail' } }], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
 const demoIssue = (): IssueView => (demo === 'empty' ? { ...DEMO_ISSUE, runs: [] }
-  : demo === 'warn' ? { ...DEMO_ISSUE, mode: 'warn', runs: DEMO_ISSUE.runs.map((r) => ({ ...r, mode: 'warn', status: r.status === 'fail' ? 'warn' : r.status })) }
+  : demo === 'warn' ? { ...DEMO_ISSUE, mode: 'warn', runs: DEMO_ISSUE.runs.map((r) => ({ ...r, mode: 'warn', status: r.status === 'fail' ? 'warn' : r.status, checked: r.checked && { ...r.checked, status: r.checked.status === 'fail' ? 'warn' : r.checked.status } })) }
   : DEMO_ISSUE);
 
 async function call<T>(name: string, payload?: unknown): Promise<T> {
@@ -99,7 +102,46 @@ function download(name: string, text: string): void {
 
 // ---- Issue panel
 const modeOf = (r: Run, v: IssueView): Mode => r.mode ?? v.mode; // a run is judged under the mode it ran in
-const openIn = (r: Run): Break[] => r.breaks.filter((b) => !b.acknowledged);
+
+// A break's path as three steps: found on the PR, acknowledged here, the PR check green again. Each done step says when and links its source.
+type Step = { name: string; state: 'done' | 'now' | 'later'; detail?: string; link?: { text: string; href: string } };
+function stepsOf(b: Break, r: Run): Step[] {
+  const ack = b.acknowledged;
+  const found: Step = { name: 'Found', state: 'done', detail: when(b.foundAt ?? r.at), link: { text: r.pr ? `PR #${r.pr}` : r.branch, href: prUrl(r) } };
+  const acked: Step = !ack ? { name: 'Acknowledged', state: 'now', detail: 'needs a reason below' }
+    : ack.inRepo ? { name: 'Acknowledged', state: 'done', detail: 'in .dotto/exceptions.json' }
+    : { name: 'Acknowledged', state: 'done', detail: `${ack.by} · ${when(ack.at!)}`, ...(ack.sha ? { link: { text: ack.sha.slice(0, 7), href: commitUrl(r, ack.sha) } } : {}) };
+  const green: Step = checkAnswered(r) ? { name: r.checked!.status === 'warn' ? 'Check passed' : 'Check green', state: 'done', detail: `${when(r.checked!.at)}${r.checked!.status === 'warn' ? ' · with a warning' : ''}`, link: { text: 'checks', href: checksUrl(r) } }
+    : !ack ? { name: 'Check green', state: 'later' }
+    : openIn(r).length ? { name: 'Check green', state: 'later', detail: 'after the other breaks in this PR are acknowledged' } // a re-run now fails again
+    : { name: 'Check green', state: 'now', detail: 'not re-run yet', ...(r.pr ? { link: { text: 'Re-run ↗', href: checksUrl(r) } } : {}) };
+  return [found, acked, green];
+}
+function stepItem(step: Step, tag: 'li' | 'div'): HTMLElement {
+  const item = el(tag, `step ${step.state}`);
+  if (step.state === 'now') item.setAttribute('aria-current', 'step');
+  item.append(el('span', 'dot'), el('span', 'name', step.name));
+  const detail = el('span', 'detail', step.detail ?? '');
+  if (step.link) { if (step.detail) detail.append(document.createTextNode(' · ')); detail.append(external(step.link.href, step.link.text)); }
+  if (step.detail || step.link) item.append(detail);
+  return item;
+}
+// Folded to the step the break is on (its next action, or the last done step); opening it shows all three.
+function trail(b: Break, r: Run): HTMLElement {
+  const steps = stepsOf(b, r);
+  const nowAt = steps.findIndex((s) => s.state === 'now');
+  const current = nowAt === -1 ? steps.length - 1 : nowAt;
+  const box = el('details', 'trail-box');
+  const summary = el('summary');
+  const folded = el('div', 'trail trail-folded');
+  folded.append(stepItem(steps[current]!, 'div'));
+  summary.append(folded, el('span', 'trail-count folded-only', `Step ${current + 1} of ${steps.length} ›`), el('span', 'trail-count open-only', `All ${steps.length} steps ⌄`));
+  const list = el('ol', 'trail');
+  list.setAttribute('aria-label', `History of ${b.field ? `${b.schema}.${b.field}` : b.schema}`);
+  for (const step of steps) list.append(stepItem(step, 'li'));
+  box.append(summary, list);
+  return box;
+}
 
 function summaryLine(v: IssueView): HTMLElement {
   const open = v.runs.flatMap(openIn).length;
@@ -107,8 +149,10 @@ function summaryLine(v: IssueView): HTMLElement {
   const blocking = v.runs.some((r) => modeOf(r, v) === 'block' && openIn(r).length);
   const line = el('div', `summary ${open ? (blocking ? 'fail' : 'warn') : 'pass'}`);
   line.append(el('strong', undefined, open ? `${plural(open, 'breaking change')} to acknowledge` : all ? `${plural(all, 'breaking change')}, all acknowledged` : 'No breaking changes'));
-  line.append(el('span', undefined, open ? (blocking ? 'The PR check fails until each is acknowledged here. Then re-run it in GitHub.' : 'Warn mode: the PR check passed and listed them.') : all ? 'Re-run the check in GitHub to turn it green.' : ''));
-  if (!open && all) for (const r of v.runs.filter((x) => x.pr)) line.append(external(checksUrl(r), `Re-run the check in GitHub${v.runs.length > 1 ? ` · PR #${r.pr}` : ''} ↗`, 'button primary'));
+  const waiting = v.runs.filter((r) => r.breaks.length && !checkAnswered(r)); // acknowledged, but CI hasn't answered since
+  const last = latestAnswer(v.runs);
+  line.append(el('span', undefined, open ? (blocking ? 'The PR check fails until each is acknowledged here. Then re-run it in GitHub.' : 'Warn mode: the PR check passed and listed them.') : !all ? '' : waiting.length ? 'Re-run the check in GitHub to turn it green.' : `The PR check passed${last?.status === 'warn' ? ' with a warning' : ''} ${when(last!.at)}.`));
+  if (!open && all) for (const r of waiting.filter((x) => x.pr)) line.append(external(checksUrl(r), `Re-run the check in GitHub${v.runs.length > 1 ? ` · PR #${r.pr}` : ''} ↗`, 'button primary'));
   return line;
 }
 
@@ -133,33 +177,56 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
   if (b.acknowledged) {
     const ack = b.acknowledged;
     const p = el('div', 'ack');
-    p.append(el('p', 'who', ack.inRepo ? 'Approved in .dotto/exceptions.json' : `Acknowledged by ${ack.by} · ${when(ack.at!)}${ack.sha ? ` · at ${ack.sha.slice(0, 7)}` : ''}`), el('blockquote', 'why', ack.reason));
-    row.append(p);
+    p.append(el('blockquote', 'why', ack.reason)); // who, when and the commit sit on the trail above
+    row.append(trail(b, run), p);
   } else if (v.canAcknowledge) {
     const form = el('form', 'ack-form');
-    const input = el('input'); input.type = 'text'; input.maxLength = 300; input.placeholder = 'Why this is fine to ship, in one line'; input.setAttribute('aria-label', `Reason for ${b.label}`);
+    const input = el('input'); input.type = 'text'; input.maxLength = 300; input.dataset.break = `${run.runId}:${b.id}`; input.placeholder = 'Why this is fine to ship, in one line'; input.setAttribute('aria-label', `Reason for ${b.label}`); // dataset.break: a redraw puts a half-typed reason back
     const go = el('button', 'primary', 'Acknowledge'); go.type = 'submit';
     const note = el('p', 'note error'); note.id = `why-${run.runId}-${b.id}`;
     input.setAttribute('aria-describedby', note.id);
     const showError = (text: string): void => { note.textContent = text; input.setAttribute('aria-invalid', 'true'); input.focus(); };
     input.addEventListener('input', () => { input.removeAttribute('aria-invalid'); note.textContent = ''; });
     form.append(input, go, note);
+    row.append(trail(b, run));
     form.addEventListener('submit', async (e) => {
       e.preventDefault(); go.disabled = true;
       let next: IssueView;
       try { next = await call<IssueView>('acknowledge', { runId: run.runId, breakId: b.id, reason: input.value }); }
       catch { showError('Jira didn\'t answer · nothing was saved. Try again.'); return; }
       finally { go.disabled = false; } // a failed call never leaves the button dead
+      if (next.error && next.runs) { rerender(next); say('Someone already acknowledged this · shown below'); return; } // another tab or person got there first
       if (next.error) { showError(next.error); return; }
       rerender(next);
-      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema} · re-run the check on GitHub`);
+      const rest = next.runs.find((r) => r.runId === run.runId);
+      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema} · ${rest && openIn(rest).length ? 'acknowledge the rest, then re-run the check on GitHub' : 're-run the check on GitHub'}`);
     });
     row.append(form);
-  } else row.append(el('p', 'note', 'Someone who can edit this issue acknowledges it.'));
+  } else row.append(trail(b, run), el('p', 'note', 'Someone who can edit this issue acknowledges it.'));
   return row;
 }
 
+// Half-typed reasons and the field being typed in, kept across a redraw.
+function typedReasons(): { drafts: Map<string, string>; focused: string | undefined } {
+  const drafts = new Map<string, string>();
+  for (const input of app.querySelectorAll<HTMLInputElement>('input[data-break]')) if (input.value) drafts.set(input.dataset.break!, input.value);
+  return { drafts, focused: (document.activeElement as HTMLElement | null)?.dataset?.break };
+}
+function restoreReasons({ drafts, focused }: ReturnType<typeof typedReasons>): void {
+  for (const input of app.querySelectorAll<HTMLInputElement>('input[data-break]')) {
+    const draft = drafts.get(input.dataset.break!);
+    if (draft) input.value = draft;
+    if (input.dataset.break === focused) input.focus();
+  }
+}
+let shownView: IssueView | null = null; // what the panel shows now, so a refresh knows whether anything still waits
 function issuePanel(v: IssueView): void {
+  shownView = v;
+  const typed = typedReasons();
+  drawIssuePanel(v);
+  restoreReasons(typed);
+}
+function drawIssuePanel(v: IssueView): void {
   app.replaceChildren();
   if (v.error) { app.append(el('p', 'note error', v.error)); return; }
   if (!v.runs.length) {
@@ -173,7 +240,8 @@ function issuePanel(v: IssueView): void {
   for (const r of v.runs) {
     const run = el('div', 'run');
     const meta = el('p', 'run-meta');
-    meta.append(el('span', 'repo', r.repo), document.createTextNode(` · ${r.pr ? `PR #${r.pr} · ` : ''}`), el('code', undefined, r.sha.slice(0, 7)), document.createTextNode(` · checked ${when(r.at)}`));
+    const sha = external(commitUrl(r, r.sha), r.sha.slice(0, 7), 'sha');
+    meta.append(el('span', 'repo', r.repo), document.createTextNode(' · '), ...(r.pr ? [external(prUrl(r), `PR #${r.pr}`), document.createTextNode(' · ')] : []), sha, document.createTextNode(` · checked ${when(r.at)}`));
     run.append(meta);
     if (r.pr && openIn(r).length) meta.append(document.createTextNode(' · '), external(checksUrl(r), 'Re-run the check')); // once all are acknowledged, the banner holds it
     if (r.issueKeys.length > 1) meta.append(document.createTextNode(` · also on ${r.issueKeys.filter((k) => k !== v.issueKey).join(', ')}`));
@@ -339,6 +407,13 @@ async function start(): Promise<void> {
     await view.theme?.enable?.();
   }
   if (surface === 'admin') settingsPage(await call<Settings>('settings', { siteUrl })); // the site address lets CI link the issue
-  else issuePanel(await call<IssueView>('issueGates'));
+  else {
+    issuePanel(await call<IssueView>('issueGates'));
+    // Back from GitHub (a re-run) or from another tab: read again while anything is still waiting, so the panel never shows a stale step.
+    document.addEventListener('visibilitychange', async () => {
+      if (demo || document.visibilityState !== 'visible' || !shownView || shownView.error || !waitingOnSomeone(shownView.runs)) return;
+      try { issuePanel(await call<IssueView>('issueGates')); } catch { /* keep what is on screen */ }
+    });
+  }
 }
 start().catch((e) => { app.replaceChildren(el('p', 'note error', `Dotto could not load: ${e?.message ?? e}`)); });

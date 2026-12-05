@@ -1,4 +1,6 @@
 // A fake Forge runtime: app storage, a Jira site with a few issues, and who is calling.
+// A comment as a reader sees it: every text and mention, paragraphs joined by a new line.
+const plainText = (node) => node.type === 'text' ? node.text : node.type === 'mention' ? node.attrs.text : (node.content ?? []).map(plainText).join(node.type === 'doc' ? '\n' : '');
 export const state = { plain: {}, secrets: {}, issues: new Set(['KAN-13', 'KAN-14']), moved: {}, comments: [], me: { accountId: 'weijie', displayName: 'Wei Jie' }, canEdit: true, admin: true };
 export function reset() {
   state.plain = {}; state.secrets = {}; state.issues = new Set(['KAN-13', 'KAN-14']); state.moved = {}; state.comments = [];
@@ -30,7 +32,7 @@ const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const notFound = { ok: false, status: 404, json: async () => ({}) };
 function jira(path, init) {
   const comment = path.match(/^\/rest\/api\/3\/issue\/([^/?]+)\/comment$/);
-  if (comment && init?.method === 'POST') { state.comments.push({ issueKey: comment[1], text: JSON.parse(init.body).body.content[0].content[0].text }); return ok({}); }
+  if (comment && init?.method === 'POST') { const { body } = JSON.parse(init.body); state.comments.push({ issueKey: comment[1], text: plainText(body), body }); return ok({}); }
   const issue = path.match(/^\/rest\/api\/3\/issue\/([^?/]+)/);
   if (issue && (state.busyIssues ?? []).includes(issue[1])) return { ok: false, status: 429, json: async () => ({}) }; // busyIssues: Jira rate-limits these
   if (issue && (state.refusedIssues ?? []).includes(issue[1])) return { ok: false, status: 403, json: async () => ({}) }; // refusedIssues: the app lost access

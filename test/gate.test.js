@@ -102,7 +102,13 @@ describe('block or warn', () => {
     expect(first.message).toBe('1 breaking change not acknowledged · acknowledge on KAN-13 in the Contract changes panel (Dotto icon under the issue title)');
     const view = await ackFirstOpen('Clients already handle null; release note in 2.4.1');
     expect(view.runs[0].breaks[0].acknowledged).toMatchObject({ by: 'Wei Jie', byId: 'weijie', reason: 'Clients already handle null; release note in 2.4.1' });
-    expect(state.comments).toEqual([{ issueKey: 'KAN-13', text: 'Dotto · Wei Jie acknowledged OrderDto.price · number → number | null in acme/payments PR #42 at b41a5b5: Clients already handle null; release note in 2.4.1' }]);
+    expect(state.comments.map(({ issueKey, text }) => ({ issueKey, text }))).toEqual([{ issueKey: 'KAN-13', text: 'Dotto · @Wei Jie acknowledged OrderDto.price · number → number | null in acme/payments PR #42 at b41a5b5\nClients already handle null; release note in 2.4.1' }]);
+    // A reader can act on it: the acknowledger is a mention, the PR and commit are links, the change is code.
+    const nodes = JSON.stringify(state.comments[0].body);
+    expect(nodes).toContain('"type":"mention","attrs":{"id":"weijie"');
+    expect(nodes).toContain('"href":"https://github.com/acme/payments/pull/42"');
+    expect(nodes).toMatch(/"href":"https:\/\/github\.com\/acme\/payments\/commit\/b41a5b5/);
+    expect(nodes).toContain('"type":"blockquote"');
     expect(await post(run())).toMatchObject({ status: 'pass', message: '1 breaking change, all acknowledged.' });
   });
   it('a different break on the same PR asks again: an acknowledgement covers the named change only', async () => {
@@ -131,7 +137,9 @@ describe('block or warn', () => {
     await ackFirstOpen('ok', 'KAN-14');
     const on13 = await panel('issueGates', {}, 'KAN-13');
     expect(on13.runs[0].breaks[0].acknowledged).toMatchObject({ by: 'Wei Jie' });
-    expect((await panel('acknowledge', { runId: on13.runs[0].runId, breakId: on13.runs[0].breaks[0].id, reason: 'again' })).error).toBe('Already acknowledged.');
+    const again = await panel('acknowledge', { runId: on13.runs[0].runId, breakId: on13.runs[0].breaks[0].id, reason: 'again' });
+    expect(again.error).toBe('Already acknowledged.');
+    expect(again.runs[0].breaks[0].acknowledged).toMatchObject({ by: 'Wei Jie' }); // the second tab gets the current view, not a dead form
   });
   it('Warn lists the breaks and never fails', async () => {
     await adminHandler('saveMode', { payload: { mode: 'warn' } });

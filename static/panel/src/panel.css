@@ -63,6 +63,27 @@ input[aria-invalid="true"] { border-color: var(--fail); box-shadow: inset 0 0 0 
 .ack { margin: 2px 0 0; display: grid; gap: 4px; font-size: 13px; }
 .ack .who { margin: 0; color: var(--muted); font-size: 12px; }
 .ack .why { margin: 0; padding-left: 8px; border-left: 2px solid var(--line); }
+/* A break's trail: one step per line, a dot and a line joining them, so it reads top to bottom in a narrow panel. */
+.trail { list-style: none; margin: 8px 0 4px; padding: 0; font-size: 12px; line-height: 16px; }
+.trail .step { position: relative; display: flex; flex-wrap: wrap; column-gap: 8px; padding: 0 0 8px 18px; }
+.trail .step:last-child { padding-bottom: 0; }
+.trail .step:not(:last-child)::after { content: ''; position: absolute; left: 4px; top: 14px; bottom: 0; border-left: 2px solid var(--line); }
+.trail .step.done:not(:last-child)::after { border-color: var(--ok); }
+.trail .dot { position: absolute; left: 0; top: 3px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
+.trail .done .dot { background: var(--ok); border-color: var(--ok); }
+.trail .now .dot { border-color: var(--brand); background: var(--bg); }
+.trail .name { font-weight: 600; min-width: 92px; }
+.trail .later .name { color: var(--muted); font-weight: 400; }
+.trail .detail { color: var(--muted); }
+.trail-box { margin: 8px 0 4px; }
+.trail-box > summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; }
+.trail-box > summary::-webkit-details-marker { display: none; }
+.trail-box .trail-folded { margin: 0; flex: 1 1 auto; min-width: 0; }
+.trail-box .trail-folded .step { padding-bottom: 0; }
+.trail-count { flex: 0 0 auto; font-size: 12px; color: var(--muted); }
+.trail-box[open] .trail-folded, .trail-box[open] .folded-only, .trail-box:not([open]) .open-only { display: none; }
+.trail-box[open] > summary { justify-content: flex-end; }
+.trail-box > ol.trail { margin-top: 4px; }
 .ack-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 4px; }
 .ack-form .note { grid-column: 1 / -1; }
 .lozenge { font: 700 11px/16px var(--ui); text-transform: uppercase; padding: 0 4px; border-radius: 3px; white-space: nowrap; }

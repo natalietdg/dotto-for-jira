@@ -150,6 +150,13 @@ async function releaseRecording(id, holdId) {
 const isNewerRun = (a, b) => (a.runOrder && b.runOrder ? a.runOrder > b.runOrder : Date.parse(a.committedAt) > Date.parse(b.committedAt));
 const NEWER_RECORDED = 'A run for a newer push of this PR is already recorded. Re-run the check on the latest run, or push a new commit.';
 
+// Break id → when it first appeared on this PR, from the stored copies of the previous run (runs before trails began count from their run time).
+function firstSeenOfBreaks(storedRuns) {
+  const seen = new Map();
+  for (const run of storedRuns.filter(Boolean)) for (const b of run.breaks) if (!seen.has(b.id)) seen.set(b.id, b.foundAt ?? run.at);
+  return seen;
+}
+
 async function recordRun(r, id) {
   const [mode, { keys: issueKeys, issueIdOf, outsideProjects, projects, unanswered, refused: accessRefused }, acks, before] = await Promise.all([readMode(), issuesForRun(r.issueKeys, r.branchAlternates), acksOfRun(id), kvs.get(latestKey(id))]);
   if (unanswered.length) return json(503, { status: 'error', message: accessRefused ? jiraUnansweredMessage(unanswered, true) : `${jiraUnansweredMessage(unanswered)} Re-run the check.` });
@@ -159,7 +166,10 @@ async function recordRun(r, id) {
   if (stored.some((s) => s && isNewerRun(s, r))) return json(409, { status: 'error', message: NEWER_RECORDED });
   const result = evaluate(r, { acks: acksInProjects(acksCovering(acks, { issueKeys, issueIdOf }), projects, { issueKeys, issueIdOf }), mode, knownIssueKeys: issueKeys, outsideProjects });
   // `mode` is the one this run was judged under, so a later switch doesn't rewrite what CI said.
-  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, runOrder: r.runOrder, trailersRead: r.trailersRead, mode, issueKeys, issueIdOf, at: new Date().toISOString(), breaks: result.breaks.map(({ acknowledged, ...b }) => b) };
+  // `checked` is what CI answered on this run; `foundAt` survives re-runs, so a break's trail starts where it first appeared.
+  const at = new Date().toISOString();
+  const foundAtOf = firstSeenOfBreaks(stored);
+  const run = { repo: r.repo, pr: r.pr, branch: r.branch, sha: r.sha, committedAt: r.committedAt, runOrder: r.runOrder, trailersRead: r.trailersRead, mode, issueKeys, issueIdOf, at, checked: { status: result.status, at }, breaks: result.breaks.map(({ acknowledged, ...b }) => ({ ...b, foundAt: foundAtOf.get(b.id) ?? at })) };
   // Forge keeps up to 240 KiB per value: long "could affect" lists are cut to a few names plus a count before that.
   const fitted = fitRun(run);
   if (!fitted) return json(400, { status: 'error', message: `This PR's ${run.breaks.length} breaking changes are too large to record. Split it, or list planned changes in .dotto/exceptions.json.` });
@@ -203,6 +213,25 @@ resolver.define('issueGates', async ({ context }) => {
 });
 
 const prName = (run) => (run.pr ? `PR #${run.pr}` : `branch ${run.branch}`);
+const prUrl = (run) => `https://github.com/${run.repo}/${run.pr ? `pull/${run.pr}` : `tree/${encodeURIComponent(run.branch)}`}`;
+const linked = (text, href, marks = []) => ({ type: 'text', text, marks: [...marks, { type: 'link', attrs: { href } }] });
+// The sign-off as a reader of the issue needs it: who (a mention), what (the change, as code), where (PR and commit, one click away), why.
+export function acknowledgementComment({ who, label, run, reason }) {
+  const code = [{ type: 'code' }];
+  return { type: 'doc', version: 1, content: [
+    { type: 'paragraph', content: [
+      { type: 'text', text: 'Dotto · ' },
+      { type: 'mention', attrs: { id: who.accountId, text: `@${who.displayName}` } },
+      { type: 'text', text: ' acknowledged ' },
+      { type: 'text', text: label, marks: code },
+      { type: 'text', text: ' in ' },
+      linked(`${run.repo} ${prName(run)}`, prUrl(run)),
+      { type: 'text', text: ' at ' },
+      linked(run.sha.slice(0, 7), `https://github.com/${run.repo}/commit/${run.sha}`, code),
+    ] },
+    { type: 'blockquote', content: [{ type: 'paragraph', content: [{ type: 'text', text: reason }] }] },
+  ] };
+}
 resolver.define('acknowledge', async ({ payload, context }) => {
   const issueKey = issueKeyOf(context);
   const reason = String(payload?.reason ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300); // one line: CI prints it, and a new line could start a GitHub workflow command
@@ -218,7 +247,9 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   if (!projects.includes(projectOf(issueKey))) return { error: `Acknowledgements on this PR count only in ${projects.join(', ')}, the project of the issue its branch names.` };
   const latest = await kvs.get(latestKey(run.runId));
   if (latest && !latest.issueKeys.includes(issueKey)) return { error: `The latest run of this PR no longer names ${issueKey}. Acknowledge it from an issue the PR names now.` };
-  if (target.acknowledged) return { error: 'Already acknowledged.' };
+  // Someone got there first (another tab, another person): send the current view so the panel shows who, not a dead form.
+  const alreadyAcknowledged = async () => ({ ...publicView(await issueView(issueKey)), canAcknowledge: true, error: 'Already acknowledged.' });
+  if (target.acknowledged) return alreadyAcknowledged();
   // The PR author picks the issue keys, so one editable issue is not enough: the acknowledgement counts on all of them.
   const { keys: stillThere, unanswered, refused: accessRefused } = await canonicalIssueKeys(run.issueKeys); // a deleted issue can't hold an acknowledgement back
   if (unanswered.length) return { error: jiraUnansweredMessage(unanswered, accessRefused) };
@@ -227,11 +258,10 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   const who = await me();
   // Covers every issue the run names, deleted ones too: the next run's set is a subset, and every live one passed the edit check.
   const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], trailersRead: run.trailersRead === true, mode: run.mode, issueKey, issueId: run.issueIdOf?.[issueKey], issueKeys: run.issueKeys, issueIds: Object.values(run.issueIdOf ?? {}), by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
-  try { await kvs.set(ackKey(run.runId, target.id, run.issueKeys), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return { error: 'Already acknowledged.' }; } // two presses at once keep one
-  // The issue's own history keeps it too, outside app storage.
-  const comment = `Dotto · ${who.displayName} acknowledged ${target.label} in ${run.repo} ${prName(run)} at ${run.sha.slice(0, 7)}: ${reason}`;
-  // Every issue the PR names gets the comment, so each one's history shows the sign-off.
-  for (const key of stillThere) try { await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comment }] }] } }) }); } catch { /* the acknowledgement stands without its comment */ }
+  try { await kvs.set(ackKey(run.runId, target.id, run.issueKeys), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return alreadyAcknowledged(); } // two presses at once keep one
+  // The issue's own history keeps it too, outside app storage. Every issue the PR names gets it.
+  const body = acknowledgementComment({ who, label: target.label, run, reason });
+  for (const key of stillThere) try { await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }) }); } catch { /* the acknowledgement stands without its comment */ }
   return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
 

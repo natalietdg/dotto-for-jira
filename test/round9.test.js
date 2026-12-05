@@ -66,7 +66,7 @@ describe('agent names in Jira', () => {
     const { runs } = await panel('issueGates', {}, 'KAN-13');
     expect(runs[0].breaks[0]).toMatchObject({ agents: ['Claude'], agentCommit: 'b41a5b5' });
     await panel('acknowledge', { runId: runs[0].runId, breakId: runs[0].breaks[0].id, reason: 'clients ready' }, 'KAN-13');
-    expect(state.comments.at(-1).body ?? JSON.stringify(state.comments.at(-1))).not.toMatch(/Claude/); // the comment names the person only
+    expect(state.comments.at(-1).text).not.toMatch(/Claude/); // the comment names the person only
     const later = await post({ ...base, sha: 'c41a5b5', committedAt: '2026-12-01T07:00:00Z', runOrder: 2, breaks: [brk] });
     expect(later.status).toBe('pass');
   });

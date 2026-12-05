@@ -278,7 +278,8 @@ describe('the panel (QA #7, #8, #9, persona L1, L2, L4, L5, design #1, #3, #9–
     expect(main).toContain('change.append(el(\'code\', \'from\', b.from), arrow(), document.createTextNode(\'removed\'))');
   });
   it('says who acknowledged with a verb and the commit, quotes the reason, and puts "self-reported" on the agent line', () => {
-    expect(main).toContain('`Acknowledged by ${ack.by}');
+    expect(main).toContain("{ name: 'Acknowledged', state: 'done', detail: `${ack.by} · ${when(ack.at!)}`"); // the trail's step says who and when
+    expect(main).toContain('link: { text: ack.sha.slice(0, 7), href: commitUrl(r, ack.sha) }');
     expect(main).toContain('el(\'blockquote\', \'why\', ack.reason)');
     expect(main).toContain('· self-reported`');
     expect(main).not.toContain('Agent names come from commit trailers');
