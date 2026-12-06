@@ -9,8 +9,8 @@ import { MODES, breakLabel, evaluate, parseReport, repoId, runId, verifySignatur
 import { evidenceCsv } from './csv.js';
 import { normalRepo } from './setup.js';
 
-const SETTINGS = 'settings'; // { mode: 'block' | 'warn', savedBy, savedAt }
-const REPOS = 'repos'; // [{ repo, createdBy, createdAt }]: the repos that have a CI secret
+export const SETTINGS = 'settings'; // { mode: 'block' | 'warn', savedBy, savedById, savedAt }
+export const REPOS = 'repos'; // [{ repo, createdBy, createdById, createdAt }]: the repos that have a CI secret
 const PROJECTS = 'projects'; // [project key]: where acknowledgements may be given; empty means the branch key's project
 const SITE_URL = 'site-url'; // this Jira site's address, saved from the admin page so CI can link the issue
 const lastReportKey = (repo) => `last-report:${repoId(repo)}`; // { at, pr, status }: shown in settings as proof the wiring works
@@ -26,7 +26,7 @@ const header = (headers, name) => { const v = headers?.[name] ?? headers?.[name.
 export const readMode = async () => { const s = await kvs.get(SETTINGS); return MODES.includes(s?.mode) ? s.mode : 'block'; };
 
 // Every stored value under a key prefix, through the query cursor.
-async function queryAll(prefix) {
+export async function queryAll(prefix) {
   const out = [];
   let cursor;
   do {
@@ -259,9 +259,9 @@ resolver.define('acknowledge', async ({ payload, context }) => {
   // Covers every issue the run names, deleted ones too: the next run's set is a subset, and every live one passed the edit check.
   const ack = { breakId: target.id, runId: run.runId, repo: run.repo, pr: run.pr, branch: run.branch, sha: run.sha, label: target.label, affects: target.affects, agents: target.agents ?? [], trailersRead: run.trailersRead === true, mode: run.mode, issueKey, issueId: run.issueIdOf?.[issueKey], issueKeys: run.issueKeys, issueIds: Object.values(run.issueIdOf ?? {}), by: who.displayName, byId: who.accountId, at: new Date().toISOString(), reason };
   try { await kvs.set(ackKey(run.runId, target.id, run.issueKeys), ack, { keyPolicy: 'FAIL_IF_EXISTS' }); } catch { return alreadyAcknowledged(); } // two presses at once keep one
-  // The issue's own history keeps it too, outside app storage. Every issue the PR names gets it.
+  // The issue's own history keeps it too, outside app storage. Every issue the PR names gets it, posted as the person (edit checked above).
   const body = acknowledgementComment({ who, label: target.label, run, reason });
-  for (const key of stillThere) try { await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }) }); } catch { /* the acknowledgement stands without its comment */ }
+  for (const key of stillThere) try { await api.asUser().requestJira(route`/rest/api/3/issue/${key}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body }) }); } catch { /* the acknowledgement stands without its comment */ }
   return { ...publicView(await issueView(issueKey)), canAcknowledge: true };
 });
 
@@ -315,7 +315,7 @@ admin.define('removeRepo', adminOnly(async ({ payload }) => {
 admin.define('saveMode', adminOnly(async ({ payload }) => {
   if (!MODES.includes(payload?.mode)) return { error: 'Pick Block or Warn.' };
   const who = await me();
-  await kvs.set(SETTINGS, { mode: payload.mode, savedBy: who.displayName, savedAt: new Date().toISOString() });
+  await kvs.set(SETTINGS, { mode: payload.mode, savedBy: who.displayName, savedById: who.accountId, savedAt: new Date().toISOString() });
   return { mode: payload.mode, savedBy: who.displayName };
 }));
 admin.define('newSecret', adminOnly(async ({ payload }) => {
@@ -325,7 +325,7 @@ admin.define('newSecret', adminOnly(async ({ payload }) => {
   await kvs.setSecret(secretKey(repo), secret);
   const who = await me();
   const repos = ((await kvs.get(REPOS)) ?? []).filter((r) => r.repo !== repo);
-  await kvs.set(REPOS, [...repos, { repo, createdBy: who.displayName, createdAt: new Date().toISOString() }].sort((a, b) => a.repo.localeCompare(b.repo)));
+  await kvs.set(REPOS, [...repos, { repo, createdBy: who.displayName, createdById: who.accountId, createdAt: new Date().toISOString() }].sort((a, b) => a.repo.localeCompare(b.repo)));
   return { repo, secret, url: await webTrigger.getUrl(TRIGGER) }; // this repo's old secret stops working now
 }));
 export const adminHandler = admin.getDefinitions();

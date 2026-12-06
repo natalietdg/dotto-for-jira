@@ -5,6 +5,7 @@ export const state = { plain: {}, secrets: {}, issues: new Set(['KAN-13', 'KAN-1
 export function reset() {
   state.plain = {}; state.secrets = {}; state.issues = new Set(['KAN-13', 'KAN-14']); state.moved = {}; state.comments = [];
   state.me = { accountId: 'weijie', displayName: 'Wei Jie' }; state.canEdit = true; state.cannotEdit = []; state.busyIssues = []; state.refusedIssues = []; state.admin = true;
+  state.users = {}; state.reports = []; state.accountUpdates = [];
 }
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 export const kvs = {
@@ -30,9 +31,11 @@ export const WhereConditions = { beginsWith: (prefix) => ({ prefix }) };
 const issueIdOf = (key) => `id-${Object.keys(state.moved).find((from) => state.moved[from] === key) ?? key}`;
 const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const notFound = { ok: false, status: 404, json: async () => ({}) };
-function jira(path, init) {
+function jira(path, init, as) {
   const comment = path.match(/^\/rest\/api\/3\/issue\/([^/?]+)\/comment$/);
-  if (comment && init?.method === 'POST') { const { body } = JSON.parse(init.body); state.comments.push({ issueKey: comment[1], text: plainText(body), body }); return ok({}); }
+  if (comment && init?.method === 'POST') { const { body } = JSON.parse(init.body); state.comments.push({ issueKey: comment[1], text: plainText(body), body, as }); return ok({}); }
+  const userId = path.match(/^\/rest\/api\/3\/user\?accountId=(.+)$/)?.[1]; // users: accountId → current display name
+  if (userId) return state.users[userId] ? ok({ accountId: userId, displayName: state.users[userId] }) : notFound;
   const issue = path.match(/^\/rest\/api\/3\/issue\/([^?/]+)/);
   if (issue && (state.busyIssues ?? []).includes(issue[1])) return { ok: false, status: 429, json: async () => ({}) }; // busyIssues: Jira rate-limits these
   if (issue && (state.refusedIssues ?? []).includes(issue[1])) return { ok: false, status: 403, json: async () => ({}) }; // refusedIssues: the app lost access
@@ -44,8 +47,10 @@ function jira(path, init) {
 }
 const route = (strings, ...values) => strings.reduce((out, s, i) => out + s + (i < values.length ? encodeURIComponent(values[i]) : ''), '');
 export const forgeApi = {
-  default: { asApp: () => ({ requestJira: async (p, init) => jira(p, init) }), asUser: () => ({ requestJira: async (p, init) => jira(p, init) }) },
+  default: { asApp: () => ({ requestJira: async (p, init) => jira(p, init, 'app') }), asUser: () => ({ requestJira: async (p, init) => jira(p, init, 'user') }) },
   route,
+  // reports: every batch sent; accountUpdates: what Atlassian answers ({ accountId, status: 'closed' | 'updated' })
+  privacy: { reportPersonalData: async (accounts) => { state.reports.push(accounts); return state.accountUpdates.filter((u) => accounts.some((a) => a.accountId === u.accountId)); } },
   webTrigger: { getUrl: async (key) => `https://example.hello.atlassian-dev.net/x1/${key}` },
 };
 export class FakeResolver {

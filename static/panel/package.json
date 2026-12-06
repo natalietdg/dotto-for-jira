@@ -8,10 +8,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@forge/bridge": "^5.0.0"
+    "@forge/bridge": "^7.4.0"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
     "vite": "^7.1.7"
+  },
+  "overrides": {
+    "prosemirror-view": "^1.42.3"
   }
 }

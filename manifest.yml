@@ -18,7 +18,14 @@ modules:
       resolver:
         function: admin
       title: Dotto settings
+  # Weekly personal data report (Forge's default cycle is 7 days): closed accounts are erased, changed names re-read.
+  scheduledTrigger:
+    - key: dotto-report-accounts
+      function: reportAccounts
+      interval: week
   function:
+    - key: reportAccounts
+      handler: privacy.reportAccounts
     - key: report
       handler: index.report
     - key: resolver
@@ -34,6 +41,7 @@ permissions:
     - read:jira-user
     - write:jira-work
     - storage:app
+    - report:personal-data
   content:
     styles:
       - unsafe-inline
