@@ -5,7 +5,7 @@ export const state = { plain: {}, secrets: {}, issues: new Set(['KAN-13', 'KAN-1
 export function reset() {
   state.plain = {}; state.secrets = {}; state.issues = new Set(['KAN-13', 'KAN-14']); state.moved = {}; state.comments = [];
   state.me = { accountId: 'weijie', displayName: 'Wei Jie' }; state.canEdit = true; state.cannotEdit = []; state.busyIssues = []; state.refusedIssues = []; state.admin = true;
-  state.users = {}; state.reports = []; state.accountUpdates = [];
+  state.users = {}; state.reports = []; state.accountUpdates = []; state.license = undefined;
 }
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 export const kvs = {
@@ -51,6 +51,7 @@ export const forgeApi = {
   route,
   // reports: every batch sent; accountUpdates: what Atlassian answers ({ accountId, status: 'closed' | 'updated' })
   privacy: { reportPersonalData: async (accounts) => { state.reports.push(accounts); return state.accountUpdates.filter((u) => accounts.some((a) => a.accountId === u.accountId)); } },
+  getAppContext: () => ({ license: state.license }), // license: what Forge gives a web trigger's invocation (undefined off production)
   webTrigger: { getUrl: async (key) => `https://example.hello.atlassian-dev.net/x1/${key}` },
 };
 export class FakeResolver {

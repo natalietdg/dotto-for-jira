@@ -1,5 +1,5 @@
 // Dotto for Jira: CI posts the breaking contract changes in a PR; the issues it names hold who acknowledged each one.
-import api, { route, webTrigger } from '@forge/api';
+import api, { getAppContext, route, webTrigger } from '@forge/api';
 import { kvs, WhereConditions } from '@forge/kvs';
 import ResolverModule from '@forge/resolver';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -23,6 +23,11 @@ const ackKey = (id, breakId, issueKeys) => `ack:${id}:${breakId}:${issueSetId(is
 
 const json = (statusCode, body) => ({ statusCode, headers: { 'Content-Type': ['application/json'] }, body: JSON.stringify(body) });
 const header = (headers, name) => { const v = headers?.[name] ?? headers?.[name.toLowerCase()]; return Array.isArray(v) ? v[0] : v; };
+// Paid listing: only an explicit `active: false` is lapsed. No license at all (development, staging, install links) keeps working.
+export const LICENSE_LAPSED = 'Dotto\'s trial has ended on this site. Ask your Jira admin to subscribe on the Atlassian Marketplace.';
+const isLapsed = (license) => license?.active === false;
+// Web triggers get no context argument: the runtime's app context carries the same license. Unreadable counts as no license.
+const licenseOfInvocation = () => { try { return getAppContext().license; } catch { return undefined; } };
 export const readMode = async () => { const s = await kvs.get(SETTINGS); return MODES.includes(s?.mode) ? s.mode : 'block'; };
 
 // Every stored value under a key prefix, through the query cursor.
@@ -86,6 +91,8 @@ export async function report(request) {
   if (error) return json(400, { status: 'error', message: error });
   const refused = verifySignature({ repo: r.repo, body, timestamp: header(request.headers, 'x-dotto-timestamp'), signature: header(request.headers, 'x-dotto-signature'), secret: await kvs.getSecret(secretKey(r.repo)) });
   if (refused) return json(401, { status: 'error', message: refused });
+  // A lapsed licence is the admin's to fix: the PR passes with a warning and nothing is recorded.
+  if (isLapsed(licenseOfInvocation())) return json(200, { status: 'warn', message: LICENSE_LAPSED, breaks: [] });
   const id = runId(r);
   if (r.queue) return json(200, await checkQueueRun(r, id));
   const hold = await holdRecording(id);
@@ -209,7 +216,9 @@ const issueKeyOf = (context) => context?.extension?.issue?.key;
 resolver.define('issueGates', async ({ context }) => {
   const issueKey = issueKeyOf(context);
   if (!issueKey) return { error: 'Open this from an issue.' };
-  return { ...publicView(await issueView(issueKey)), canAcknowledge: await canEdit(issueKey) };
+  const view = publicView(await issueView(issueKey));
+  if (isLapsed(context?.license)) return { ...view, canAcknowledge: false, licenseLapsed: LICENSE_LAPSED };
+  return { ...view, canAcknowledge: await canEdit(issueKey) };
 });
 
 const prName = (run) => (run.pr ? `PR #${run.pr}` : `branch ${run.branch}`);
@@ -234,6 +243,7 @@ export function acknowledgementComment({ who, label, run, reason }) {
 }
 resolver.define('acknowledge', async ({ payload, context }) => {
   const issueKey = issueKeyOf(context);
+  if (isLapsed(context?.license)) return { error: LICENSE_LAPSED };
   const reason = String(payload?.reason ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300); // one line: CI prints it, and a new line could start a GitHub workflow command
   if (!reason) return { error: 'Say in one line why this break is fine to ship.' };
   const allowed = await kvs.get(PROJECTS);
@@ -289,6 +299,7 @@ async function isAdmin() {
   } catch { return false; }
 }
 const adminOnly = (fn) => async (req) => ((await isAdmin()) ? fn(req) : { error: 'Only a Jira admin changes Dotto settings.' });
+const licensedOnly = (fn) => async (req) => (isLapsed(req.context?.license) ? { error: LICENSE_LAPSED } : fn(req));
 // Block or Warn, the allowed projects, and the repos with a CI secret and their last report (a secret is shown once, then only that it exists).
 admin.define('settings', adminOnly(async ({ payload }) => {
   if (/^https:\/\/[\w.-]+$/.test(payload?.siteUrl ?? '')) await kvs.set(SITE_URL, payload.siteUrl); // from the admin page's own Jira context
@@ -296,13 +307,13 @@ admin.define('settings', adminOnly(async ({ payload }) => {
   const withLastReport = await Promise.all((repos ?? []).map(async (r) => ({ ...r, lastReport: (await kvs.get(lastReportKey(r.repo))) ?? null })));
   return { mode: MODES.includes(s?.mode) ? s.mode : 'block', savedBy: s?.savedBy ?? null, savedAt: s?.savedAt ?? null, projects: projects ?? [], repos: withLastReport, url: await webTrigger.getUrl(TRIGGER) };
 }));
-admin.define('saveProjects', adminOnly(async ({ payload }) => {
+admin.define('saveProjects', adminOnly(licensedOnly(async ({ payload }) => {
   const projects = [...new Set(String(payload?.projects ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean))];
   const bad = projects.find((p) => !/^[A-Z][A-Z0-9_]+$/.test(p));
   if (bad) return { error: `${bad} isn't a project key. Use keys like KAN, separated by commas.` };
   await kvs.set(PROJECTS, projects);
   return { projects };
-}));
+})));
 admin.define('removeRepo', adminOnly(async ({ payload }) => {
   const repo = normalRepo(payload?.repo);
   if (!repo) return { error: 'Give the repo as owner/name, like acme/payments.' };
@@ -312,13 +323,13 @@ admin.define('removeRepo', adminOnly(async ({ payload }) => {
   await kvs.set(REPOS, repos);
   return { repos };
 }));
-admin.define('saveMode', adminOnly(async ({ payload }) => {
+admin.define('saveMode', adminOnly(licensedOnly(async ({ payload }) => {
   if (!MODES.includes(payload?.mode)) return { error: 'Pick Block or Warn.' };
   const who = await me();
   await kvs.set(SETTINGS, { mode: payload.mode, savedBy: who.displayName, savedById: who.accountId, savedAt: new Date().toISOString() });
   return { mode: payload.mode, savedBy: who.displayName };
-}));
-admin.define('newSecret', adminOnly(async ({ payload }) => {
+})));
+admin.define('newSecret', adminOnly(licensedOnly(async ({ payload }) => {
   const repo = normalRepo(payload?.repo);
   if (!repo) return { error: 'Give the repo as owner/name, like acme/payments.' };
   const secret = randomBytes(32).toString('hex');
@@ -327,5 +338,5 @@ admin.define('newSecret', adminOnly(async ({ payload }) => {
   const repos = ((await kvs.get(REPOS)) ?? []).filter((r) => r.repo !== repo);
   await kvs.set(REPOS, [...repos, { repo, createdBy: who.displayName, createdById: who.accountId, createdAt: new Date().toISOString() }].sort((a, b) => a.repo.localeCompare(b.repo)));
   return { repo, secret, url: await webTrigger.getUrl(TRIGGER) }; // this repo's old secret stops working now
-}));
+})));
 export const adminHandler = admin.getDefinitions();

@@ -11,7 +11,7 @@ type Mode = 'block' | 'warn';
 type Ack = { by?: string; byId?: string; at?: string; sha?: string; reason: string; inRepo?: boolean };
 type Break = { id: string; label: string; schema: string; field: string; kind: string; from: string; to: string; affects: string[]; agents?: string[]; agentCommit?: string; foundAt?: string; acknowledged: Ack | null };
 type Run = { runId: string; repo: string; sha: string; pr: number | null; branch: string; issueKeys: string[]; at: string; mode?: Mode; status: 'pass' | 'warn' | 'fail'; checked?: { status: 'pass' | 'warn' | 'fail'; at: string }; breaks: Break[] };
-type IssueView = { issueKey: string; mode: Mode; runs: Run[]; canAcknowledge: boolean; error?: string };
+type IssueView = { issueKey: string; mode: Mode; runs: Run[]; canAcknowledge: boolean; licenseLapsed?: string; error?: string };
 type LastReport = { at: string; pr: number | null; status: 'pass' | 'warn' | 'fail' };
 type RepoSecret = { repo: string; createdBy: string; createdAt: string; lastReport?: LastReport | null };
 type Settings = { mode: Mode; savedBy: string | null; savedAt: string | null; projects: string[]; repos: RepoSecret[]; url: string; error?: string };
@@ -179,6 +179,8 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
     const p = el('div', 'ack');
     p.append(el('blockquote', 'why', ack.reason)); // who, when and the commit sit on the trail above
     row.append(trail(b, run), p);
+  } else if (v.licenseLapsed) {
+    row.append(trail(b, run), el('p', 'note', v.licenseLapsed)); // trial over: the admin subscribes, nobody acknowledges
   } else if (v.canAcknowledge) {
     const form = el('form', 'ack-form');
     const input = el('input'); input.type = 'text'; input.maxLength = 300; input.dataset.break = `${run.runId}:${b.id}`; input.placeholder = 'Why this is fine to ship, in one line'; input.setAttribute('aria-label', `Reason for ${b.label}`); // dataset.break: a redraw puts a half-typed reason back
