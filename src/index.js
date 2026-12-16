@@ -334,6 +334,7 @@ admin.define('newSecret', adminOnly(licensedOnly(async ({ payload }) => {
   if (!repo) return { error: 'Give the repo as owner/name, like acme/payments.' };
   const secret = randomBytes(32).toString('hex');
   await kvs.setSecret(secretKey(repo), secret);
+  await kvs.delete(lastReportKey(repo)); // the old secret's report no longer proves the wiring
   const who = await me();
   const repos = ((await kvs.get(REPOS)) ?? []).filter((r) => r.repo !== repo);
   await kvs.set(REPOS, [...repos, { repo, createdBy: who.displayName, createdById: who.accountId, createdAt: new Date().toISOString() }].sort((a, b) => a.repo.localeCompare(b.repo)));
