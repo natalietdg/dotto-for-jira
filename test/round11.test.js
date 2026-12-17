@@ -253,7 +253,8 @@ describe('the panel (QA #7, #8, #9, persona L1, L2, L4, L5, design #1, #3, #9–
     expect(css).not.toMatch(/\.done-line \{[^}]*position: fixed/);
   });
   it('once everything is acknowledged, "Re-run the check in GitHub" is the banner\'s primary button; the meta link is 24px tall and brand-coloured', () => {
-    expect(main).toContain('\'Re-run the check in GitHub to turn it green.\'');
+    expect(main).toContain('\'Re-run the check to turn it green.\''); // round 38 D3: the banner holds the one Re-run
+    expect(main).toContain("detail: 'waiting for re-run' }");
     expect(main).toContain('`Re-run the check in GitHub${');
     expect(main).not.toContain('passes on its next run');
     expect(css).toContain('.run-meta a, .steps a { display: inline-flex; align-items: center; min-height: 24px; }');
@@ -280,7 +281,7 @@ describe('the panel (QA #7, #8, #9, persona L1, L2, L4, L5, design #1, #3, #9–
   it('says who acknowledged with a verb and the commit, quotes the reason, and puts "self-reported" on the agent line', () => {
     expect(main).toContain("{ name: 'Acknowledged', state: 'done', detail: `${ack.by} · ${when(ack.at!)}`"); // the trail's step says who and when
     expect(main).toContain('link: { text: ack.sha.slice(0, 7), href: commitUrl(r, ack.sha) }');
-    expect(main).toContain('el(\'blockquote\', \'why\', ack.reason)');
+    expect(main).toContain('el(\'span\', \'why\', ack.reason)'); // round 38 D5: name · date · reason on one line
     expect(main).toContain('· self-reported`');
     expect(main).not.toContain('Agent names come from commit trailers');
   });
@@ -297,8 +298,9 @@ describe('the panel (QA #7, #8, #9, persona L1, L2, L4, L5, design #1, #3, #9–
     expect(main).toContain('make.textContent = \'Replace secret\'; make.className = \'danger\'');
     expect(main).toContain('Copy this now. It won\\\'t be shown again.');
     expect(main).toContain('/settings/secrets/actions/new');
-    expect(main).toContain('el(\'summary\', undefined, \'What Dotto sends to Jira\')');
-    expect(css).toContain('.code-block > button.copy { position: absolute; top: 6px; right: 6px; }');
+    expect(main).toContain('el(\'summary\', undefined, \'Hardening\')'); // round 38 D9: guard and privacy notes fold together
+    expect(main).toContain('el(\'p\', \'sent-title\', \'What Dotto sends to Jira\')');
+    expect(css).toContain('.code-block > button.copy { justify-self: end; }'); // round 38 D11: above the YAML, not over it
   });
   it('cuts the exceptions step and the "each repo gets its own" line from setup', () => {
     expect(main).not.toContain('EXCEPTION_EXAMPLE');

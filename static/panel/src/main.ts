@@ -1,5 +1,5 @@
 // Dotto for Jira: the issue panel (each breaking change, acknowledged or not) and the admin settings page.
-// `?demo` runs on sample data with no Forge: `?demo=admin` for settings, `?demo=empty` for an issue CI hasn't reported on, `?demo=warn` for a run judged in Warn.
+// `?demo` runs on sample data with no Forge: `?demo=admin` for settings, `?demo=admin-new` for settings with no repo yet, `?demo=empty` for an issue CI hasn't reported on, `?demo=warn` for a run judged in Warn.
 import './panel.css';
 // @ts-ignore: plain JS shared with the Forge function
 import { evidenceCsv } from '../../../src/csv.js';
@@ -17,7 +17,7 @@ type RepoSecret = { repo: string; createdBy: string; createdAt: string; lastRepo
 type Settings = { mode: Mode; savedBy: string | null; savedAt: string | null; projects: string[]; repos: RepoSecret[]; url: string; error?: string };
 
 const params = new URLSearchParams(location.search);
-const demo = params.has('demo') ? params.get('demo') || 'issue' : null;
+let demo = params.has('demo') ? params.get('demo') || 'issue' : null; // "Try it" switches an empty panel to the sample
 const app = document.getElementById('app')!;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
@@ -35,7 +35,7 @@ const DEMO_ISSUE: IssueView = { issueKey: 'KAN-13', mode: 'block', canAcknowledg
     { id: 'd1', label: 'OrderDto.price · number → number | null', schema: 'OrderDto', field: 'price', kind: 'field_type_changed', from: 'number', to: 'number | null', affects: ['CheckoutRequest', 'InvoiceLine', 'RefundRequest'], agents: ['Claude'], agentCommit: 'b41a5b5', foundAt: '2026-11-29T06:05:00.000Z', acknowledged: null },
     { id: 'd2', label: 'OrderDto.currency · field removed', schema: 'OrderDto', field: 'currency', kind: 'field_removed', from: 'string', to: '', affects: ['InvoiceLine'], acknowledged: { by: 'Mei Tan', byId: 'mei', at: '2026-11-29T06:20:00.000Z', sha: 'b41a5b5', reason: 'Currency moved to Money in 2.4; InvoiceLine reads Money already' } },
   ] }] };
-const DEMO_SETTINGS: Settings = { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', projects: [], repos: [{ repo: 'acme/payments', createdBy: 'Dana Ong', createdAt: '2026-11-28T09:05:00.000Z', lastReport: { at: '2026-11-29T06:05:00.000Z', pr: 42, status: 'fail' } }], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
+const DEMO_SETTINGS: Settings = demo === 'admin-new' ? { mode: 'block', savedBy: null, savedAt: null, projects: [], repos: [], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' } : { mode: 'block', savedBy: 'Dana Ong', savedAt: '2026-11-28T09:00:00.000Z', projects: [], repos: [{ repo: 'acme/payments', createdBy: 'Dana Ong', createdAt: '2026-11-28T09:05:00.000Z', lastReport: { at: '2026-11-29T06:05:00.000Z', pr: 42, status: 'fail' } }], url: 'https://example.hello.atlassian-dev.net/x1/dotto-report' };
 const demoIssue = (): IssueView => (demo === 'empty' ? { ...DEMO_ISSUE, runs: [] }
   : demo === 'warn' ? { ...DEMO_ISSUE, mode: 'warn', runs: DEMO_ISSUE.runs.map((r) => ({ ...r, mode: 'warn', status: r.status === 'fail' ? 'warn' : r.status, checked: r.checked && { ...r.checked, status: r.checked.status === 'fail' ? 'warn' : r.checked.status } })) }
   : DEMO_ISSUE);
@@ -73,7 +73,8 @@ async function say(text: string, type: 'success' | 'error' = 'success'): Promise
   document.querySelector('.done-line')?.remove();
   const line = el('p', `done-line ${type}`, text);
   line.setAttribute('role', 'status');
-  app.prepend(line);
+  const head = app.querySelector('.panel-head, h1.title'); // under the header or title, never above it
+  if (head) head.after(line); else app.prepend(line);
   setTimeout(() => line.remove(), 4000);
 }
 // Clipboard API first; Jira's iframe may block it, so fall back to selecting a hidden field and copying.
@@ -92,7 +93,7 @@ function copyButton(text: string, what: string, cls = 'copy'): HTMLButtonElement
 }
 function codeBlock(text: string, what: string): HTMLElement {
   const block = el('div', 'code-block');
-  block.append(el('pre', undefined, text), copyButton(text, what));
+  block.append(copyButton(text, what), el('pre', undefined, text));
   return block;
 }
 function download(name: string, text: string): void {
@@ -114,16 +115,16 @@ function stepsOf(b: Break, r: Run): Step[] {
   const green: Step = checkAnswered(r) ? { name: r.checked!.status === 'warn' ? 'Check passed' : 'Check green', state: 'done', detail: `${when(r.checked!.at)}${r.checked!.status === 'warn' ? ' · with a warning' : ''}`, link: { text: 'checks', href: checksUrl(r) } }
     : !ack ? { name: 'Check green', state: 'later' }
     : openIn(r).length ? { name: 'Check green', state: 'later', detail: 'after the other breaks in this PR are acknowledged' } // a re-run now fails again
-    : { name: 'Check green', state: 'now', detail: 'not re-run yet', ...(r.pr ? { link: { text: 'Re-run ↗', href: checksUrl(r) } } : {}) };
+    : { name: 'Check green', state: 'now', detail: 'waiting for re-run' }; // the banner holds the one Re-run button
   return [found, acked, green];
 }
-function stepItem(step: Step, tag: 'li' | 'div'): HTMLElement {
+function stepItem(step: Step, tag: 'li' | 'div', withLink = true): HTMLElement {
   const item = el(tag, `step ${step.state}`);
   if (step.state === 'now') item.setAttribute('aria-current', 'step');
   item.append(el('span', 'dot'), el('span', 'name', step.name));
   const detail = el('span', 'detail', step.detail ?? '');
-  if (step.link) { if (step.detail) detail.append(document.createTextNode(' · ')); detail.append(external(step.link.href, step.link.text)); }
-  if (step.detail || step.link) item.append(detail);
+  if (step.link && withLink) { if (step.detail) detail.append(document.createTextNode(' · ')); detail.append(external(step.link.href, step.link.text)); }
+  if (step.detail || (step.link && withLink)) item.append(detail);
   return item;
 }
 // Folded to the step the break is on (its next action, or the last done step); opening it shows all three.
@@ -134,7 +135,7 @@ function trail(b: Break, r: Run): HTMLElement {
   const box = el('details', 'trail-box');
   const summary = el('summary');
   const folded = el('div', 'trail trail-folded');
-  folded.append(stepItem(steps[current]!, 'div'));
+  folded.append(stepItem(steps[current]!, 'div', false)); // inside <summary>: a link here would open GitHub, not the fold
   summary.append(folded, el('span', 'trail-count folded-only', `Step ${current + 1} of ${steps.length} ›`), el('span', 'trail-count open-only', `All ${steps.length} steps ⌄`));
   const list = el('ol', 'trail');
   list.setAttribute('aria-label', `History of ${b.field ? `${b.schema}.${b.field}` : b.schema}`);
@@ -148,10 +149,10 @@ function summaryLine(v: IssueView): HTMLElement {
   const all = v.runs.flatMap((r) => r.breaks).length;
   const blocking = v.runs.some((r) => modeOf(r, v) === 'block' && openIn(r).length);
   const line = el('div', `summary ${open ? (blocking ? 'fail' : 'warn') : 'pass'}`);
-  line.append(el('strong', undefined, open ? `${plural(open, 'breaking change')} to acknowledge` : all ? `${plural(all, 'breaking change')}, all acknowledged` : 'No breaking changes'));
+  line.append(el('strong', undefined, open ? `${plural(open, 'breaking change')} ${blocking ? 'to acknowledge' : 'found'}` : all ? `${plural(all, 'breaking change')}, all acknowledged` : 'No breaking changes'));
   const waiting = v.runs.filter((r) => r.breaks.length && !checkAnswered(r)); // acknowledged, but CI hasn't answered since
   const last = latestAnswer(v.runs);
-  line.append(el('span', undefined, open ? (blocking ? 'The PR check fails until each is acknowledged here. Then re-run it in GitHub.' : 'Warn mode: the PR check passed and listed them.') : !all ? '' : waiting.length ? 'Re-run the check in GitHub to turn it green.' : `The PR check passed${last?.status === 'warn' ? ' with a warning' : ''} ${when(last!.at)}.`));
+  line.append(el('span', undefined, open ? (blocking ? 'The PR check fails until each is acknowledged here. Then re-run it in GitHub.' : 'Warn mode · the PR check passed and listed them. Optional: acknowledge for the record.') : !all ? '' : waiting.length ? 'Re-run the check to turn it green.' : `The PR check passed${last?.status === 'warn' ? ' with a warning' : ''} ${when(last!.at)}.`));
   if (!open && all) for (const r of waiting.filter((x) => x.pr)) line.append(external(checksUrl(r), `Re-run the check in GitHub${v.runs.length > 1 ? ` · PR #${r.pr}` : ''} ↗`, 'button primary'));
   return line;
 }
@@ -176,9 +177,9 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
   if (b.agents?.length) row.append(el('p', 'affects', `Commit trailers name ${b.agents.join(', ')}${b.agentCommit ? ` · commit ${b.agentCommit}` : ''} · self-reported`)); // nothing shows without a trailer
   if (b.acknowledged) {
     const ack = b.acknowledged;
-    const p = el('div', 'ack');
-    p.append(el('blockquote', 'why', ack.reason)); // who, when and the commit sit on the trail above
-    row.append(trail(b, run), p);
+    const line = el('p', 'ack-line');
+    line.append(el('span', 'who', ack.inRepo ? 'In .dotto/exceptions.json' : `${ack.by} · ${when(ack.at!)}`), document.createTextNode(' · '), el('span', 'why', ack.reason));
+    row.append(line, trail(b, run));
   } else if (v.licenseLapsed) {
     row.append(trail(b, run), el('p', 'note', v.licenseLapsed)); // trial over: the admin subscribes, nobody acknowledges
   } else if (v.canAcknowledge) {
@@ -190,7 +191,6 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
     const showError = (text: string): void => { note.textContent = text; input.setAttribute('aria-invalid', 'true'); input.focus(); };
     input.addEventListener('input', () => { input.removeAttribute('aria-invalid'); note.textContent = ''; });
     form.append(input, go, note);
-    row.append(trail(b, run));
     form.addEventListener('submit', async (e) => {
       e.preventDefault(); go.disabled = true;
       let next: IssueView;
@@ -201,7 +201,7 @@ function breakRow(b: Break, run: Run, v: IssueView, rerender: (next: IssueView) 
       if (next.error) { showError(next.error); return; }
       rerender(next);
       const rest = next.runs.find((r) => r.runId === run.runId);
-      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema} · ${rest && openIn(rest).length ? 'acknowledge the rest, then re-run the check on GitHub' : 're-run the check on GitHub'}`);
+      say(`Acknowledged ${b.field ? `${b.schema}.${b.field}` : b.schema}${rest && openIn(rest).length ? ' · acknowledge the rest' : ''}`);
     });
     row.append(form);
   } else row.append(trail(b, run), el('p', 'note', 'Someone who can edit this issue acknowledges it.'));
@@ -228,12 +228,33 @@ function issuePanel(v: IssueView): void {
   drawIssuePanel(v);
   restoreReasons(typed);
 }
+const MARK = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="6" cy="12" r="3" fill="currentColor"/><circle cx="18" cy="6" r="3" fill="currentColor"/><circle cx="18" cy="18" r="3" fill="currentColor"/><path d="M8.6 10.7l6.8-3.4M8.6 13.3l6.8 3.4" stroke="currentColor" stroke-width="1.6"/></svg>';
+function panelHeader(): HTMLElement {
+  const head = el('header', 'panel-head');
+  const mark = el('span', 'mark'); mark.innerHTML = MARK; // fixed markup, no data in it
+  head.append(mark, el('span', undefined, 'Dotto · breaking API changes from PRs on this issue'));
+  return head;
+}
+const realDemo = demo;
+function trySample(): HTMLElement {
+  const go = el('button', 'link', 'Try it with sample data'); go.type = 'button';
+  go.addEventListener('click', async () => { demo = 'issue'; issuePanel(await call<IssueView>('issueGates')); });
+  return go;
+}
 function drawIssuePanel(v: IssueView): void {
-  app.replaceChildren();
+  app.replaceChildren(panelHeader());
+  if (demo !== realDemo) { // the sample opened from an empty panel
+    const back = el('button', 'link', 'Back to this issue'); back.type = 'button';
+    back.addEventListener('click', async () => { demo = realDemo; issuePanel(await call<IssueView>('issueGates')); });
+    const line = el('p', 'note sample-line', 'Sample data · nothing here is saved · ');
+    line.append(back);
+    app.append(line);
+  }
   if (v.error) { app.append(el('p', 'note error', v.error)); return; }
   if (!v.runs.length) {
     const empty = el('div', 'empty');
-    empty.append(el('p', undefined, 'No contract changes reported for this issue.'), el('p', 'note', `The Dotto check posts here when a PR names ${v.issueKey} in its branch or commit messages, like ${v.issueKey}-new-field.`));
+    empty.append(el('p', undefined, 'No contract changes reported for this issue.'), el('p', 'note', `The Dotto check posts here when a PR names ${v.issueKey} in its branch or commit messages, like ${v.issueKey}-new-field.`),
+      el('p', 'note', 'Not set up yet? Ask your Jira admin.'), trySample());
     app.append(empty);
     return;
   }
@@ -245,7 +266,8 @@ function drawIssuePanel(v: IssueView): void {
     const sha = external(commitUrl(r, r.sha), r.sha.slice(0, 7), 'sha');
     meta.append(el('span', 'repo', r.repo), document.createTextNode(' · '), ...(r.pr ? [external(prUrl(r), `PR #${r.pr}`), document.createTextNode(' · ')] : []), sha, document.createTextNode(` · checked ${when(r.at)}`));
     run.append(meta);
-    if (r.pr && openIn(r).length) meta.append(document.createTextNode(' · '), external(checksUrl(r), 'Re-run the check')); // once all are acknowledged, the banner holds it
+    const needsRerun = openIn(r).length > 0 || (r.breaks.length > 0 && !checkAnswered(r) && v.runs.some((x) => openIn(x).length > 0)); // nothing open anywhere: the banner holds it
+    if (r.pr && needsRerun && modeOf(r, v) === 'block') { const rerun = el('span', 'nowrap', ' · '); rerun.append(external(checksUrl(r), 'Re-run the check')); meta.append(rerun); } // once all are acknowledged, the banner holds it
     if (r.issueKeys.length > 1) meta.append(document.createTextNode(` · also on ${r.issueKeys.filter((k) => k !== v.issueKey).join(', ')}`));
     for (const b of [...r.breaks].sort((a, z) => Number(Boolean(a.acknowledged)) - Number(Boolean(z.acknowledged)))) run.append(breakRow(b, r, v, rerender));
     app.append(run);
@@ -262,8 +284,9 @@ function drawIssuePanel(v: IssueView): void {
 
 // ---- Admin settings
 const MODE_WORD: Record<Mode, string> = { block: 'Block', warn: 'Warn' };
-const STATUS_WORD = { pass: 'passed', warn: 'passed with a warning', fail: 'failed' };
-const lastReportText = (r: RepoSecret): string => (r.lastReport ? `last report ${when(r.lastReport.at)}${r.lastReport.pr ? ` · PR #${r.lastReport.pr}` : ''} · ${STATUS_WORD[r.lastReport.status]}` : 'no report yet · open a test PR');
+const STATUS_PILL = { pass: ['lz-ok', 'Passed'], warn: ['lz-warn', 'Warned'], fail: ['lz-open', 'Failed'] } as const;
+const lastReportText = (r: RepoSecret): string => (r.lastReport ? `last report ${when(r.lastReport.at)}${r.lastReport.pr ? ` · PR #${r.lastReport.pr}` : ''}` : 'open a test PR');
+const reportPill = (r: RepoSecret): HTMLElement => (r.lastReport ? el('span', `lozenge ${STATUS_PILL[r.lastReport.status][0]}`, STATUS_PILL[r.lastReport.status][1]) : el('span', 'lozenge lz-none', 'No report yet'));
 
 function modeSection(s: Settings): HTMLElement[] {
   const mode = el('fieldset', 'modes');
@@ -306,18 +329,40 @@ function projectsSection(s: Settings): HTMLElement[] {
   return [el('h2', undefined, 'Where acknowledgements count'), form, note];
 }
 
+// A setup step ticks itself from what the settings already hold; a done step folds to one line.
+type SetupStep = { name: string; done: boolean; doneText?: string; body: Node[]; after?: Node[] };
+function setupStep(step: SetupStep, open: boolean): HTMLElement {
+  const item = el('li', `check-step ${step.done ? 'done' : 'todo'}`);
+  const head = (tag: 'summary' | 'div'): HTMLElement => {
+    const h = el(tag, 'check-head');
+    const label = el('span', 'check-label');
+    label.append(el('span', 'sr-only', step.done ? 'Done: ' : 'To do: '), el('span', 'name', step.name), ...(step.done && step.doneText ? [el('span', 'detail', step.doneText)] : []));
+    h.append(el('span', 'tick'), label);
+    return h;
+  };
+  if (step.done) {
+    const fold = el('details'); fold.open = open;
+    fold.append(head('summary'), ...step.body);
+    item.append(fold);
+  } else item.append(head('div'), ...step.body);
+  item.append(...(step.after ?? []));
+  return item;
+}
+
 function connectSection(s: Settings): HTMLElement[] {
-  const steps = el('ol', 'steps');
-  const repoStep = el('li');
-  repoStep.append(el('strong', undefined, 'Which repo? '), document.createTextNode('Make its CI secret. Then add two repository secrets in GitHub.'));
+  const checklist = el('ol', 'steps checklist');
+  const progress = el('p', 'note', 'Dotto ticks the steps it can see. GitHub and Jira don\'t report the other two, so check those yourself.');
   const form = el('form', 'repo-form');
   const repoInput = el('input'); repoInput.type = 'text'; repoInput.placeholder = 'owner/repo, like acme/payments'; repoInput.setAttribute('aria-label', 'Repository');
   const make = el('button', undefined, 'Make secret'); make.type = 'submit';
-  const out = el('div', 'secret');
+  const out = el('div', 'secret'); // only the secret box: it is shown once, so nothing else ever replaces it
+  const msg = el('div', 'secret'); // errors and the replace warning
   form.append(repoInput, make);
   const list = el('ul', 'repos');
   let pending = '';
-  const resetMake = (): void => { pending = ''; make.textContent = 'Make secret'; make.className = ''; };
+  let secretShown = false; // keeps step 1 open while its secret is on screen
+  let shownRepo = ''; // the repo whose secret is on screen
+  const resetMake = (): void => { pending = ''; make.textContent = 'Make secret'; make.className = ''; msg.replaceChildren(); }; // a new name: the old warning no longer applies
   repoInput.addEventListener('input', resetMake);
   const drawRepos = (): void => {
     list.replaceChildren(...s.repos.map((r) => {
@@ -331,31 +376,54 @@ function connectSection(s: Settings): HTMLElement[] {
         try { res = await call<{ error?: string; repos?: RepoSecret[] }>('removeRepo', { repo: r.repo }); }
         catch { off.disabled = false; say('Jira didn\'t answer · nothing changed', 'error'); return; }
         if (res.error) { off.disabled = false; say(res.error, 'error'); return; }
-        s.repos = s.repos.filter((x) => x.repo !== r.repo); drawRepos(); say(`Disconnected ${r.repo}`);
+        s.repos = s.repos.filter((x) => x.repo !== r.repo);
+        if (shownRepo === r.repo) { out.replaceChildren(); secretShown = false; shownRepo = ''; } // its secret no longer works
+        resetMake(); drawChecklist(); say(`Disconnected ${r.repo}`);
       });
-      item.append(el('strong', undefined, r.repo), document.createTextNode(` · ${lastReportText(r)} · secret made by ${r.createdBy} ${when(r.createdAt)} · `), off);
+      const name = el('strong', undefined, r.repo);
+      item.append(name, document.createTextNode(' '), reportPill(r), document.createTextNode(` ${lastReportText(r)} · secret made by ${r.createdBy} · ${when(r.createdAt)} · `), off);
       return item;
     }));
   };
-  drawRepos();
+  const drawChecklist = (): void => {
+    drawRepos();
+    // A report only arrives once the workflow runs: every connected repo has to have reported.
+    const silent = s.repos.filter((r) => !r.lastReport);
+    const reported = s.repos.length > 0 && !silent.length;
+    const waitingOn = (): HTMLElement[] => (silent.length ? [el('p', 'note', `Waiting on a report from ${silent.map((r) => r.repo).join(', ')}`)] : []); // a node sits in one place: one per step
+    const repoIntro = el('p', 'step-text', 'Make its CI secret. Then add two repository secrets in GitHub.');
+    const connected = s.repos.length > 0;
+    const required = el('p', 'step-text', 'GitHub lists it only after it has run once. ');
+    if (s.repos[0]) required.append(external(`https://github.com/${s.repos[0].repo}/settings/rules`, 'Open branch rules ↗'));
+    const steps: SetupStep[] = [
+      // Connected: the intro folds away; the form stays out, so another repo is one step.
+      { name: 'Connect a repo', done: connected, doneText: plural(s.repos.length, 'repo'), body: connected ? [repoIntro] : [repoIntro, form, msg, out], after: connected ? [list, el('p', 'step-text', 'Connect another repo'), form, msg, out] : [list] },
+      { name: 'Add the check as .github/workflows/dotto.yml', done: reported, doneText: 'the check runs in CI', body: [...waitingOn(), codeBlock(WORKFLOW, 'workflow'),
+        el('p', 'note', 'Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.')] },
+      { name: 'Show the panel on every issue', done: false, body: [el('p', 'step-text', 'Open any issue, click the Dotto icon under the title, then ⋯ → Show for all work items.'), el('p', 'note', 'Jira doesn\'t tell Dotto about this one, so it stays unticked.')] },
+      { name: 'Open a test PR', done: reported, doneText: plural(s.repos.length, 'repo') + ' reported', body: [el('p', 'step-text', 'Open a test PR from a branch named like KAN-1-dotto-test. In Block the check goes red and the repo shows Failed until the change is acknowledged on KAN-1. In Warn it passes and shows Warned.'), ...waitingOn()] },
+      { name: 'Make dotto a required status check', done: false, body: [required, el('p', 'note', 'GitHub doesn\'t tell Dotto which checks are required, so this stays unticked.')] },
+    ];
+    checklist.replaceChildren(...steps.map((step, i) => setupStep(step, i === 0 && secretShown)));
+  };
+  drawChecklist();
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const repo = normalRepo(repoInput.value); // the same name the server keeps, so a URL or other casing still hits the guard
-    if (!repo) { out.replaceChildren(el('p', 'note error', 'Give the repo as owner/name, like acme/payments.')); return; }
+    if (!repo) { msg.replaceChildren(el('p', 'note error', 'Give the repo as owner/name, like acme/payments.')); return; }
     if (s.repos.some((r) => r.repo === repo) && pending !== repo) {
       pending = repo; make.textContent = 'Replace secret'; make.className = 'danger';
-      out.replaceChildren(el('p', 'callout warn', `${repo} already has a secret. Replace it and the old one stops working now.`));
+      msg.replaceChildren(el('p', 'callout warn', `${repo} already has a secret. Replace it and the old one stops working now.`));
       return;
     }
     let res: { repo?: string; secret?: string; error?: string };
     make.disabled = true; // a second press would make a second secret and show one that no longer works
     try { res = await call<{ repo?: string; secret?: string; error?: string }>('newSecret', { repo }); }
-    catch { out.replaceChildren(el('p', 'note error', 'Jira didn\'t answer. Press again to make the secret.')); return; }
+    catch { msg.replaceChildren(el('p', 'note error', 'Jira didn\'t answer. Press again to make the secret.')); return; }
     finally { make.disabled = false; }
     resetMake();
-    if (res.error) { out.replaceChildren(el('p', 'note error', res.error)); return; }
+    if (res.error) { msg.replaceChildren(el('p', 'note error', res.error)); return; }
     s.repos = [...s.repos.filter((r) => r.repo !== res.repo), { repo: res.repo!, createdBy: 'you', createdAt: new Date().toISOString(), lastReport: null }].sort((a, z) => a.repo.localeCompare(z.repo));
-    drawRepos();
     const box = el('div', 'secret-box');
     const secretRow = el('div', 'secret-row');
     secretRow.append(el('code', 'wrap', res.secret!), copyButton(res.secret!, 'secret', 'primary'));
@@ -363,29 +431,22 @@ function connectSection(s: Settings): HTMLElement[] {
     urlRow.append(el('code', 'wrap', s.url), copyButton(s.url, 'URL'));
     box.append(el('strong', undefined, 'Copy this now. It won\'t be shown again.'), el('span', 'note', 'DOTTO_SECRET'), secretRow, el('span', 'note', 'DOTTO_URL'), urlRow,
       external(`https://github.com/${res.repo}/settings/secrets/actions/new`, `Add them as Actions secrets in ${res.repo} ↗`));
-    out.replaceChildren(box);
+    msg.replaceChildren(); out.replaceChildren(box);
+    secretShown = true; shownRepo = res.repo!; drawChecklist();
+    box.querySelector<HTMLButtonElement>('button')?.focus(); // the redraw moved the form, so focus goes to Copy
   });
-  repoStep.append(form, out, list);
-  const workflow = el('li');
-  workflow.append(document.createTextNode('Add the check as .github/workflows/dotto.yml:'), codeBlock(WORKFLOW, 'workflow'),
-    el('p', 'note', 'Pull requests from forks fail with a note, in Block and Warn alike: GitHub gives them no secrets, so the check can\'t ask Jira.'));
-  const panelStep = el('li', undefined, 'Show the panel on every issue: open any issue, click the Dotto icon under the title, then ⋯ → Show for all work items.');
-  const testStep = el('li', undefined, 'Open a test PR from a branch named like KAN-1-dotto-test. Expect a red dotto check, and its last report above.');
-  const required = el('li');
-  required.append(document.createTextNode('Then make dotto a required status check. GitHub lists it only after it has run once. '), ...(s.repos[0] ? [external(`https://github.com/${s.repos[0].repo}/settings/rules`, 'Open branch rules ↗')] : []));
-  steps.append(repoStep, workflow, panelStep, testStep, required);
-  const guard = el('p', 'note', 'A PR can edit its own workflow or .dotto/ config, so protect .github/ and .dotto/ with CODEOWNERS review, or run Dotto as an organization required workflow. Planned changes can be approved in .dotto/exceptions.json: see the README.');
-  return [el('h2', undefined, 'Connect a GitHub repo'), steps, guard];
+  return [el('h2', undefined, 'Set up'), progress, checklist];
 }
 
-function sentToJira(): HTMLElement {
+function hardening(): HTMLElement {
   const details = el('details', 'sent');
-  details.append(el('summary', undefined, 'What Dotto sends to Jira'));
+  details.append(el('summary', undefined, 'Hardening'),
+    el('p', 'note', 'A PR can edit its own workflow or .dotto/ config, so protect .github/ and .dotto/ with CODEOWNERS review, or run Dotto as an organization required workflow. Planned changes can be approved in .dotto/exceptions.json: see the README.'));
   const items = ['Field names and type text, like number | null', 'Dependent type names and the number of contract files scanned', 'Issue keys, the branch name, the repo, commit, commit time, PR number and workflow run number, and whether it is a merge queue run',
     'Agent names from commit trailers (Co-Authored-By, Assisted-by, Generated-by, Made-with), and the commit author when it is an agent', 'A hash of each changed type\'s file and name', 'Never file paths or code'];
   const list = el('ul');
   list.append(...items.map((t) => el('li', undefined, t)));
-  details.append(list);
+  details.append(el('p', 'sent-title', 'What Dotto sends to Jira'), list);
   return details;
 }
 
@@ -394,11 +455,11 @@ function settingsPage(s: Settings): void {
   if (s.error) { app.append(el('p', 'note error', s.error)); return; }
   const connect = connectSection(s);
   const policy = [...modeSection(s), ...projectsSection(s)];
-  app.append(...(s.repos.length ? [...policy, ...connect] : [...connect, ...policy]), sentToJira()); // nothing connected yet: connecting comes first
+  app.append(...connect, ...policy, hardening()); // setup status first, then the policy it enforces
 }
 
 async function start(): Promise<void> {
-  let surface = demo === 'admin' ? 'admin' : 'issue';
+  let surface = demo?.startsWith('admin') ? 'admin' : 'issue';
   let siteUrl = '';
   if (!demo) {
     const { view } = await import('@forge/bridge');
