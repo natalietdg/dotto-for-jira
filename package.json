@@ -15,7 +15,7 @@
     "@forge/resolver": "^1.6.0"
   },
   "devDependencies": {
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   },
   "engines": {
     "node": ">=22"
