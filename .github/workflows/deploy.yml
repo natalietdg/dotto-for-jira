@@ -1,0 +1,45 @@
+# Deploys to Forge production when a v* tag is pushed (or by hand from the Actions tab).
+# Needs repo secrets FORGE_EMAIL and FORGE_API_TOKEN (id.atlassian.com API token).
+# A scope or egress change stops at MAJOR_VERSION_RULE on purpose: approve it by hand, then `forge install --upgrade` per site.
+name: Deploy to Forge
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Forge environment
+        type: choice
+        options: [production, staging, development]
+        default: production
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: forge-production
+    env:
+      FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
+      FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+      FORGE_ENV: ${{ inputs.environment || 'production' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm ci --prefix static/panel
+      - run: npm test
+      - run: npm run build:panel
+      - run: npm install -g @forge/cli@latest
+      - run: forge settings set usage-analytics false
+      - run: forge deploy -e "$FORGE_ENV" --non-interactive
+      - run: forge deploy list -e "$FORGE_ENV" --non-interactive | head -5
